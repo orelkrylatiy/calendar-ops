@@ -188,7 +188,7 @@ describe('Calendar Ops workspace',()=>{
         pointer('pointerdown',x,y);pointer('pointermove',destX,destY);pointer('pointerup',destX,destY)
       })
     }
-    cy.get('@days').then(({first,second})=>cy.get('@moving').then(id=>{
+    cy.get('@days').then(({second})=>cy.get('@moving').then(id=>{
       cy.intercept('PATCH','/api/v1/lessons/'+id).as('change')
       drag(id,second,'middle',15*60+15)
       cy.wait('@change').its('response.statusCode').should('eq',200)
@@ -197,15 +197,18 @@ describe('Calendar Ops workspace',()=>{
       drag(id,second,'bottom',16*60+30)
       cy.wait('@change').its('response.statusCode').should('eq',200)
       api('lessons').then(({body})=>expect(body.lessons.find(l=>l.id===id).end).to.eq(iso(second,'16:30')))
+      drag(id,second,'top',15*60)
+      cy.wait('@change').its('response.statusCode').should('eq',200)
+      api('lessons').then(({body})=>expect(body.lessons.find(l=>l.id===id).start).to.eq(iso(second,'15:00')))
       cy.get('.sx__time-grid-event[data-event-id="'+id+'"]').first().then(nodes=>{
         const event=nodes[0],day=event.closest('[data-time-grid-date]'),r=event.getBoundingClientRect(),d=day.getBoundingClientRect(),win=event.ownerDocument.defaultView
-        const x=r.left+r.width/2,y=r.top+r.height/2,destY=y+d.height*105/1440
+        const x=r.left+r.width/2,y=r.top+r.height/2,destY=y+d.height*120/1440
         const pointer=(type,clientY)=>event.dispatchEvent(new win.PointerEvent(type,{bubbles:true,cancelable:true,pointerId:52,pointerType:'mouse',button:0,clientX:x,clientY}))
         pointer('pointerdown',y);pointer('pointermove',destY);pointer('pointerup',destY)
       })
       cy.wait('@change').its('response.statusCode').should('eq',409)
       cy.contains('уже занят').should('be.visible')
-      api('lessons').then(({body})=>expect(body.lessons.find(l=>l.id===id).start).to.eq(iso(second,'15:15')))
+      api('lessons').then(({body})=>expect(body.lessons.find(l=>l.id===id).start).to.eq(iso(second,'15:00')))
       api('lessons/'+id,'DELETE')
       cy.get('@blocking').then(block=>api('lessons/'+block,'DELETE'))
     }))

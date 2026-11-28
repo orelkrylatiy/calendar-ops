@@ -330,6 +330,7 @@ function installGridInteractions(mount,zone){
     }
     if(d.kind==='move'){
       const day=dayAt(e.clientX);if(!day)return null
+      const rect=day.getBoundingClientRect();if(e.clientY<rect.top||e.clientY>rect.bottom)return null
       const minute=Math.min(last,snapMinute(rawMinute(day,e.clientY)-d.offset)),start=at(day,minute)
       return {day,start,end:start+(d.end-d.start)}
     }
@@ -354,6 +355,7 @@ function installGridInteractions(mount,zone){
     try{(event||day).setPointerCapture(e.pointerId)}catch{}
   })
   mount.addEventListener('pointermove',e=>{
+    if(!canEdit()||availabilityMode&&!drag)return
     if(!drag){
       const event=e.target.closest('.sx__time-grid-event')
       if(event){const r=event.getBoundingClientRect(),edge=Math.min(7,r.height/4);event.style.cursor=e.clientY<=r.top+edge||e.clientY>=r.bottom-edge?'ns-resize':'grab'}
