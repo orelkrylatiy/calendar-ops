@@ -38,7 +38,8 @@ const paymentOf=l=>l.payment_status==='paid'?'paid':'unpaid'
 const durationOf=l=>Math.round((Date.parse(l.end)-Date.parse(l.start))/60000)
 const canEdit=()=>!!account&&['admin','tutor'].includes(account.role)&&!offline&&!embed&&!shared
 const resetFilters=()=>{statsTutor='';statsSubject='';statsStudent='';selectedTutor='';selectedStudent='';selectedStatus='';selectedPayment='';selectedType='';selectedDate=null;availabilityMode=false;availabilityOpen=false;filtersOpen=false;calendarView=null;availabilityPrompted=false}
-const CACHE='calendar-ops-snapshot-v1'
+const CACHE='calendar-ops-snapshot-v2'
+try{localStorage.removeItem('calendar-ops-snapshot-v1');localStorage.removeItem('calendar-ops-snapshot-v1-enabled')}catch{}
 let availabilityPrompted=false
 let statsMonth=new Date().getFullYear()+'-'+String(new Date().getMonth()+1).padStart(2,'0'),statsTutor='',statsSubject='',statsStudent=''
 let account=null, lessons=[], users=[], calendar=null, offline=false, view='calendar', selectedTutor='', selectedStudent='', selectedStatus='', selectedPayment='', selectedType='', slots=[], freeSlots=[], availabilityMode=false, selectedDate=null, calendarView=null, controls=null, authMode='login'
@@ -72,15 +73,15 @@ const utcOffset=value=>{const minutes=-new Date(value).getTimezoneOffset(), abso
 const clockText=()=>{const now=new Date();return now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',second:'2-digit'})+' ('+utcOffset(now)+')'}
 const clock=()=>el('span',{class:'live-clock','aria-label':'Текущее время'},clockText())
 setInterval(()=>{document.querySelectorAll('.live-clock').forEach(n=>{n.textContent=clockText()})},1000)
-async function api(path,method='GET',data){
-  const res=await fetch('/api/v1/'+path,{method,headers:{'Content-Type':'application/json','X-Calendar-Client':'1'},credentials:'same-origin',...(data?{body:JSON.stringify(data)}:{})})
+async function api(path,method='GET',data,headers={}){
+  const res=await fetch('/api/v1/'+path,{method,headers:{'Content-Type':'application/json','X-Calendar-Client':'1',...headers},credentials:'same-origin',...(data?{body:JSON.stringify(data)}:{})})
   const result=await res.json()
   if(!res.ok) throw Object.assign(new Error(result.error||'Ошибка запроса'),{status:res.status})
   return result
 }
 function dropCache(){try{localStorage.removeItem(CACHE);localStorage.removeItem(CACHE+'-enabled')}catch{}}
 function optedIn(){try{return localStorage.getItem(CACHE+'-enabled')==='1'}catch{return false}}
-function snapshot(){if(!offline&&!embed&&!shared&&optedIn())try{localStorage.setItem(CACHE,JSON.stringify({account,lessons,saved:new Date().toISOString()}))}catch{}}
+function snapshot(){if(!offline&&!embed&&!shared&&optedIn())try{localStorage.setItem(CACHE,JSON.stringify({account,lessons:lessons.map(l=>{const copy={...l};delete copy.price_cents;delete copy.payout_cents;return copy}),saved:new Date().toISOString()}))}catch{}}
 function dispose(){if(calendar){selectedDate=controls?.getDate()||selectedDate;calendarView=controls?.getView()||calendarView;calendar.destroy();calendar=null;controls=null}}
 function brand(){return el('div',{class:'brand'},el('span',{class:'mark','aria-hidden':'true'},'✳'),el('span',{},'calendar',el('b',{},'.ops')))}
 function loginPage(){
@@ -165,11 +166,12 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
   form.addEventListener('submit',async e=>{e.preventDefault();const submit=form.querySelector('button[type=submit]');submit.disabled=true;try{
     const data=Object.fromEntries(new FormData(form));delete data.duration_preset;delete data.lesson_date;data.receipt_received=form.elements.receipt_received.checked?1:0;data.start=startTime().toISOString();data.end=endTime().toISOString();if(lesson&&data.subject===lesson.subject&&(!data.tutor_id||data.tutor_id===lesson.tutor_id))delete data.subject
     if(account.role==='admin'){data.price_cents=toCents(data.price_cents);data.payout_cents=toCents(data.payout_cents)}
+    if(lesson)data.revision=lesson.revision
     if(lesson&&data.payment_status===paymentOf(lesson))delete data.payment_status
     if(lesson&&data.receipt_received===(lesson.receipt_received??0))delete data.receipt_received
     await api('lessons'+(lesson?'/'+lesson.id:''),lesson?'PATCH':'POST',data);dialog.close();await refresh()
   }catch(error){form.querySelector('[role=alert]').textContent=error.message}finally{submit.disabled=false}})
-  if(lesson)form.append(button('Удалить занятие',async()=>{if(!window.confirm('Удалить занятие из расписания?'))return;try{await api('lessons/'+lesson.id,'DELETE');dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}}))
+  if(lesson)form.append(button('Удалить занятие',async()=>{if(!window.confirm('Удалить занятие из расписания?'))return;try{await api('lessons/'+lesson.id,'DELETE',undefined,{'If-Match':String(lesson.revision)});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}}))
   dialog.append(form);openDialog(dialog)
 }
 const canAvailability=()=>account?.role==='tutor'&&!offline&&!embed
@@ -270,7 +272,8 @@ function board(host){
 function adminStats(host){
   const filters=el('div',{class:'stats-filters'},field('Месяц',input('stats_month','month',{value:statsMonth})),field('Репетитор',select('stats_tutor',[['','Все'],...tutorOptions()],statsTutor)),field('Язык',select('stats_subject',[['','Все'],...Object.entries(languages),['unspecified','Не указан']],statsSubject)),field('Ученик',select('stats_student',[['','Все'],...studentOptions()],statsStudent)))
   const change=(name,set)=>filters.querySelector('[name='+name+']').addEventListener('change',e=>{set(e.target.value);render()})
-  change('stats_month',v=>{if(v)statsMonth=v});change('stats_tutor',v=>statsTutor=v);change('stats_subject',v=>statsSubject=v);change('stats_student',v=>statsStudent=v)
+  filters.append(button('Показать месяц',()=>{const v=filters.querySelector('[name=stats_month]').value;if(/^\d{4}-(0[1-9]|1[0-2])$/.test(v)){statsMonth=v;render()}else notice('Выберите месяц и год')}))
+  change('stats_tutor',v=>statsTutor=v);change('stats_subject',v=>statsSubject=v);change('stats_student',v=>statsStudent=v)
   filters.append(button('Сбросить',()=>{statsMonth=localInput(new Date()).slice(0,7);statsTutor='';statsSubject='';statsStudent='';render()}))
   const now=Date.now(),bounds=monthBounds(statsMonth)
   const relevant=lessons.filter(l=>(!statsTutor||l.tutor_id===statsTutor)&&(!statsSubject||l.subject===statsSubject)&&(!statsStudent||l.student_id===statsStudent))
@@ -417,7 +420,7 @@ function installGridInteractions(mount,zone){
     if(d.kind==='select'){create(next.start,next.end);return}
     if(next.start===d.start&&next.end===d.end)return
     saving=true
-    try{await api('lessons/'+d.lesson.id,'PATCH',{start:new Date(next.start).toISOString(),end:new Date(next.end).toISOString()});await refresh();notice('Время занятия изменено')}
+    try{await api('lessons/'+d.lesson.id,'PATCH',{start:new Date(next.start).toISOString(),end:new Date(next.end).toISOString(),revision:d.lesson.revision});await refresh();notice('Время занятия изменено')}
     catch(error){notice(error.message)}
     finally{saving=false}
   })

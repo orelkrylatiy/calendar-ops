@@ -46,6 +46,8 @@ test('role isolation, invite lifecycle, conflicts, audit-safe cancellation and l
   assert.equal(paid.data.lesson.receipt_received,1)
   assert.equal((await request(lessonPath,'PATCH',{student_id:other.data.user.id},admin.cookie)).status,409)
   assert.equal((await request(lessonPath,'PATCH',{payment_status:'invalid'},admin.cookie)).status,400)
+  assert.equal((await request(lessonPath,'DELETE',undefined,tutor.cookie)).status,409)
+  assert.equal((await request(lessonPath,'PATCH',{payment_status:'unpaid'},tutor.cookie)).status,403)
   const reset=await request(lessonPath,'PATCH',{payment_status:'unpaid',receipt_received:0},admin.cookie)
   assert.equal(reset.data.lesson.payment_status,'unpaid')
   const window={start:'2026-12-01T09:00:00.000Z',end:'2026-12-01T12:00:00.000Z'}
@@ -75,6 +77,7 @@ test('role isolation, invite lifecycle, conflicts, audit-safe cancellation and l
   assert.equal((await request('lessons','GET',undefined,other.cookie)).data.lessons.length,0)
   assert.equal((await request('lessons/'+lesson.data.lesson.id,'PATCH',{status:'cancelled'},other.cookie)).status,403)
   assert.equal((await request('lessons/'+lesson.data.lesson.id,'PATCH',{status:'cancelled'},admin.cookie)).status,200)
+  assert.equal((await request(lessonPath,'PATCH',{status:'confirmed'},admin.cookie)).status,409)
   assert.equal((await request('lessons','POST',payload,admin.cookie)).status,201)
   assert.equal((await request('assignments','POST',{tutor_id:tutor.data.user.id,student_id:other.data.user.id},tutor.cookie)).status,403)
   assert.equal((await request('assignments','POST',{tutor_id:tutor.data.user.id,student_id:other.data.user.id},admin.cookie)).status,201)

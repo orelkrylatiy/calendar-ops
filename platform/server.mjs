@@ -43,7 +43,9 @@ const clean = (value, max = 120) => {
 }
 const date = value => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(value) || !Number.isFinite(Date.parse(value))) fail(400, 'Нужна дата UTC ISO 8601')
-  return new Date(value).toISOString()
+  const normalized=new Date(value).toISOString()
+  if(normalized!==value.replace(/(\d{2})Z$/,'$1.000Z'))fail(400,'Некорректная дата')
+  return normalized
 }
 const publicUser = ({id, username, name, role}) => ({id, username, name, role})
 const json = (res, status, value) => {
@@ -108,8 +110,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   tx(()=>{
     const cols=new Set(all('PRAGMA table_info(users)').map(c=>c.name))
     if(!cols.has('description'))db.exec("ALTER TABLE users ADD COLUMN description TEXT NOT NULL DEFAULT ''")
-    if(!cols.has('default_price_cents'))db.exec('ALTER TABLE users ADD COLUMN default_price_cents INTEGER')
-    if(!cols.has('default_payout_cents'))db.exec('ALTER TABLE users ADD COLUMN default_payout_cents INTEGER')
+    if(!cols.has('default_price_cents'))db.exec("ALTER TABLE users ADD COLUMN default_price_cents INTEGER CHECK(default_price_cents IS NULL OR (typeof(default_price_cents)='integer' AND default_price_cents BETWEEN 0 AND 100000000))")
+    if(!cols.has('default_payout_cents'))db.exec("ALTER TABLE users ADD COLUMN default_payout_cents INTEGER CHECK(default_payout_cents IS NULL OR (typeof(default_payout_cents)='integer' AND default_payout_cents BETWEEN 0 AND 100000000))")
     if(!cols.has('languages'))db.exec("ALTER TABLE users ADD COLUMN languages TEXT NOT NULL DEFAULT '[]'")
     if(!all('PRAGMA table_info(invites)').some(c=>c.name==='languages'))db.exec("ALTER TABLE invites ADD COLUMN languages TEXT NOT NULL DEFAULT '[]'")
   })
@@ -137,14 +139,17 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const columns=new Set(all('PRAGMA table_info(lessons)').map(c=>c.name))
     if(!columns.has('lesson_type')) db.exec("ALTER TABLE lessons ADD COLUMN lesson_type TEXT NOT NULL DEFAULT 'regular' CHECK(lesson_type IN ('regular','trial'))")
     if(!columns.has('payment_status')) db.exec("ALTER TABLE lessons ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK(payment_status IN ('unpaid','paid'))")
-    if(!columns.has('price_cents'))db.exec('ALTER TABLE lessons ADD COLUMN price_cents INTEGER')
-    if(!columns.has('payout_cents'))db.exec('ALTER TABLE lessons ADD COLUMN payout_cents INTEGER')
+    if(!columns.has('revision'))db.exec('ALTER TABLE lessons ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1)')
+    if(!columns.has('price_cents'))db.exec('ALTER TABLE lessons ADD COLUMN price_cents INTEGER CHECK(price_cents IS NULL OR (typeof(price_cents)=\'integer\' AND price_cents BETWEEN 0 AND 100000000))')
+    if(!columns.has('payout_cents'))db.exec("ALTER TABLE lessons ADD COLUMN payout_cents INTEGER CHECK(payout_cents IS NULL OR (typeof(payout_cents)='integer' AND payout_cents BETWEEN 0 AND 100000000))")
     if(!columns.has('lesson_subject')){
       db.exec("ALTER TABLE lessons ADD COLUMN lesson_subject TEXT NOT NULL DEFAULT 'unspecified'")
       db.exec("UPDATE lessons SET lesson_subject=COALESCE((SELECT subject FROM users WHERE id=lessons.student_id),'unspecified')")
     }
     if(!columns.has('receipt_received')) db.exec('ALTER TABLE lessons ADD COLUMN receipt_received INTEGER NOT NULL DEFAULT 0 CHECK(receipt_received IN (0,1))')
   })
+  db.exec(`CREATE TRIGGER IF NOT EXISTS lesson_amount_insert BEFORE INSERT ON lessons WHEN (NEW.price_cents IS NOT NULL AND (typeof(NEW.price_cents)!='integer' OR NEW.price_cents NOT BETWEEN 0 AND 100000000)) OR (NEW.payout_cents IS NOT NULL AND (typeof(NEW.payout_cents)!='integer' OR NEW.payout_cents NOT BETWEEN 0 AND 100000000)) BEGIN SELECT RAISE(ABORT,'invalid lesson amount'); END;
+    CREATE TRIGGER IF NOT EXISTS lesson_amount_update BEFORE UPDATE OF price_cents,payout_cents ON lessons WHEN (NEW.price_cents IS NOT NULL AND (typeof(NEW.price_cents)!='integer' OR NEW.price_cents NOT BETWEEN 0 AND 100000000)) OR (NEW.payout_cents IS NOT NULL AND (typeof(NEW.payout_cents)!='integer' OR NEW.payout_cents NOT BETWEEN 0 AND 100000000)) BEGIN SELECT RAISE(ABORT,'invalid lesson amount'); END;`)
   db.exec(`CREATE TABLE IF NOT EXISTS availability(id TEXT PRIMARY KEY,tutor_id TEXT NOT NULL REFERENCES users(id),start TEXT NOT NULL,end TEXT NOT NULL,CHECK(start<end));
     CREATE INDEX IF NOT EXISTS availability_tutor ON availability(tutor_id,start,end);`)
   db.exec(`CREATE TABLE IF NOT EXISTS tutor_students(tutor_id TEXT NOT NULL REFERENCES users(id), student_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(tutor_id,student_id));
@@ -185,6 +190,11 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     return tx(()=>{
       const previous=id?get('SELECT * FROM lessons WHERE id=?',id):null
       if(id&&(!previous||(account.role==='tutor'&&previous.tutor_id!==account.id))) fail(404,'Занятие не найдено')
+      if(Object.hasOwn(data,'revision')&&(!Number.isSafeInteger(data.revision)||data.revision!==previous?.revision))fail(409,'Занятие уже изменено. Обновите календарь и повторите действие')
+      if(previous?.status==='cancelled'){
+        if(data.status==='cancelled')return lessonView(previous,account)
+        fail(409,'Занятие удалено из расписания')
+      }
       const input={...previous,...data}
       const tutor=clean(input.tutor_id ?? (account.role==='tutor'?account.id:undefined)), student=clean(input.student_id)
       if(account.role==='tutor'&&(tutor!==account.id||!get('SELECT 1 FROM tutor_students WHERE tutor_id=? AND student_id=?',account.id,student))) fail(403,'Ученик не закреплён за вами')
@@ -202,17 +212,19 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(!['paid','unpaid'].includes(payment)||![0,1].includes(receipt)) fail(400,'Некорректная отметка оплаты')
       if(previous&&previous.student_id!==student&&(previous.payment_status==='paid'||previous.receipt_received===1||payment==='paid'||receipt===1)) fail(409,'Сначала сбросьте оплату и отметку чека у прежнего ученика')
       const start=date(input.start), status=input.status ?? 'tentative'
+      if(status==='cancelled'&&(!previous||previous.payment_status==='paid'||previous.receipt_received===1||payment==='paid'||receipt===1))fail(409,'Перед удалением администратор должен отдельно снять отметки оплаты и чека после урегулирования платежа')
+      if(account.role==='tutor'&&previous&&(previous.payment_status==='paid'||previous.receipt_received===1)&&(payment!==previous.payment_status||receipt!==previous.receipt_received))fail(403,'Снять отметку оплаты или чека может только администратор')
       const end=date(input.end ?? (!previous?new Date(Date.parse(start)+60*60000).toISOString():undefined))
       if(start>=end || Date.parse(end)-Date.parse(start)>86400000) fail(400,'Проверьте длительность')
       if(!['tentative','confirmed','cancelled'].includes(status)&&status!==previous?.status) fail(400,'Некорректный статус')
       if(get('SELECT role FROM users WHERE id=?',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=?',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
-      if(status!=='cancelled'&&get("SELECT id FROM lessons WHERE status!='cancelled' AND id!=? AND (tutor_id=? OR student_id=?) AND start<? AND end>?",id||'',tutor,student,end,start)) fail(409,'В это время преподаватель или ученик уже занят')
+      if(status!=='cancelled'&&get("SELECT id FROM lessons WHERE status NOT IN ('cancelled','no_show') AND id!=? AND (tutor_id=? OR student_id=?) AND start<? AND end>?",id||'',tutor,student,end,start)) fail(409,'В это время преподаватель или ученик уже занят')
       const lessonId=id||randomUUID()
-      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=? WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,id)
+      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=?,revision=revision+1 WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,id)
       else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout)
       if(account.role==='admin') run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
       const lesson=get('SELECT * FROM lessons WHERE id=?',lessonId)
-      run('INSERT INTO audit(actor,action,lesson_id,before,after,created) VALUES(?,?,?,?,?,?)',account.id,id?'updated':'created',lessonId,previous?JSON.stringify(previous):null,JSON.stringify(lesson),new Date().toISOString())
+      run('INSERT INTO audit(actor,action,lesson_id,before,after,created) VALUES(?,?,?,?,?,?)',account.id,id?(status==='cancelled'?'deleted':'updated'):'created',lessonId,previous?JSON.stringify(previous):null,JSON.stringify(lesson),new Date().toISOString())
       return lessonView(lesson,account)
     })
   }
@@ -304,7 +316,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     }
     if(method==='POST'&&path==='/api/v1/students'){
       admin(account)
-      const data=await body(req),name=clean(data.name),tutor=data.tutor_id||null,language=subject(data.subject??'unspecified'),notes=description(data.description??'')
+      const data=await body(req),name=clean(data.name),tutor=data.tutor_id==null||data.tutor_id===''?null:clean(data.tutor_id),language=subject(data.subject??'unspecified'),notes=description(data.description??'')
       const student=tx(()=>{
         if(tutor&&get('SELECT role FROM users WHERE id=?',tutor)?.role!=='tutor')fail(400,'Выберите репетитора')
         const id=randomUUID()
@@ -354,7 +366,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     if(method==='GET'&&path==='/api/v1/availability'){
       if(account.role==='student') fail(403,'Недостаточно прав')
       const slots=account.role==='admin'?all('SELECT * FROM availability ORDER BY start'):all('SELECT * FROM availability WHERE tutor_id=? ORDER BY start',account.id)
-      const busy=account.role==='admin'?all("SELECT tutor_id,start,end FROM lessons WHERE status!='cancelled' ORDER BY start"):all("SELECT tutor_id,start,end FROM lessons WHERE status!='cancelled' AND tutor_id=? ORDER BY start",account.id)
+      const busy=account.role==='admin'?all("SELECT tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show') ORDER BY start"):all("SELECT tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show') AND tutor_id=? ORDER BY start",account.id)
       return json(res,200,{slots,free:subtractBusy(slots,busy)})
     }
     const slotMatch=path.match(/^\/api\/v1\/availability\/([a-f0-9-]{36})$/)
@@ -383,7 +395,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     }
     if(method==='POST'&&path==='/api/v1/lessons') return json(res,201,{lesson:saveLesson(account,await body(req))})
     const match=path.match(/^\/api\/v1\/lessons\/([a-f0-9-]{36})$/)
-    if(method==='DELETE'&&match) return json(res,200,{lesson:saveLesson(account,{status:'cancelled'},match[1])})
+    if(method==='DELETE'&&match){const revision=req.headers['if-match'];return json(res,200,{lesson:saveLesson(account,{status:'cancelled',...(revision===undefined?{}:{revision:Number(revision)})},match[1])})}
     if(method==='PATCH'&&match) return json(res,200,{lesson:saveLesson(account,await body(req),match[1])})
     fail(404,'Не найдено')
   }
