@@ -44,7 +44,7 @@ const clean = (value, max = 120) => {
 const date = value => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(value) || !Number.isFinite(Date.parse(value))) fail(400, 'Нужна дата UTC ISO 8601')
   const normalized=new Date(value).toISOString()
-  if(normalized!==value.replace(/(\d{2})Z$/,'$1.000Z'))fail(400,'Некорректная дата')
+  if(normalized!==(value.length===20?value.slice(0,-1)+'.000Z':value))fail(400,'Некорректная дата')
   return normalized
 }
 const publicUser = ({id, username, name, role}) => ({id, username, name, role})
