@@ -72,6 +72,15 @@ describe('Calendar Ops workspace',()=>{
     cy.get('[data-time-grid-date]').first().then(d=>{const r=d[0].getBoundingClientRect(),win=d[0].ownerDocument.defaultView;d[0].dispatchEvent(new win.MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.left+10,clientY:r.top+r.height*10/24,button:2}))})
     cy.get('dialog input[name=start]').should('exist')
     cy.get('dialog .icon').click()
+    // Select 10:15–11:00 directly in the grid, then dismiss.
+    cy.get('[data-time-grid-date]').first().then(nodes=>{
+      const grid=nodes[0],r=grid.getBoundingClientRect(),win=grid.ownerDocument.defaultView,x=r.left+r.width/2
+      const pointer=(type,minute)=>grid.dispatchEvent(new win.PointerEvent(type,{bubbles:true,cancelable:true,pointerId:41,pointerType:'mouse',button:0,clientX:x,clientY:r.top+r.height*minute/1440}))
+      pointer('pointerdown',616);pointer('pointermove',646);pointer('pointerup',646)
+    })
+    cy.get('dialog input[name=start]').should('have.value','10:15')
+    cy.get('dialog input[name=end]').should('have.value','11:00')
+    cy.get('dialog .icon').click()
     cy.contains('button','+ Занятие').click()
     cy.get('dialog select[name=student_id]').select('Ученик')
     cy.get('dialog select[name=subject]').select('english')
@@ -148,5 +157,57 @@ describe('Calendar Ops workspace',()=>{
     cy.get('.sx__calendar-wrapper').should('exist')
     cy.get('.sidebar').should('not.exist')
     cy.document().then(doc=>expect(doc.documentElement.scrollWidth).to.be.lte(391))
+  })
+
+  it('moves and resizes lessons on the week grid and rejects conflicting drops',()=>{
+    const headers={Origin:'http://127.0.0.1:4173','X-Calendar-Client':'1'}
+    const api=(path,method='GET',body,failOnStatusCode=true)=>cy.request({method,url:'/api/v1/'+path,headers,body,failOnStatusCode})
+    const iso=(day,time)=>new Date(day+'T'+time).toISOString()
+    cy.viewport(1440,900)
+    api('login','POST',{username:'owner',password:'local-browser-test-password'})
+    cy.visit('/')
+    cy.get('[data-time-grid-date]').should('have.length.at.least',2).then(days=>{
+      const first=days[0].dataset.timeGridDate,second=days[1].dataset.timeGridDate
+      cy.wrap({first,second}).as('days')
+      api('users').then(({body})=>{
+        const tutor=body.users.find(u=>u.role==='tutor'),student=body.users.find(u=>u.role==='student'&&!u.guest)
+        const data={subject:'english',tutor_id:tutor.id,student_id:student.id,status:'confirmed'}
+        api('lessons','POST',{...data,start:iso(first,'15:00'),end:iso(first,'16:00')}).then(({body})=>cy.wrap(body.lesson.id).as('moving'))
+        api('lessons','POST',{...data,start:iso(second,'17:00'),end:iso(second,'18:00')}).then(({body})=>cy.wrap(body.lesson.id).as('blocking'))
+      })
+    })
+    cy.reload()
+    const drag=(id,targetDay,from,to)=>{
+      cy.get('.sx__time-grid-event[data-event-id="'+id+'"]').first().then(nodes=>{
+        const event=nodes[0],source=event.closest('[data-time-grid-date]'),target=event.ownerDocument.querySelector('[data-time-grid-date="'+targetDay+'"]')
+        const r=event.getBoundingClientRect(),s=source.getBoundingClientRect(),d=target.getBoundingClientRect(),win=event.ownerDocument.defaultView
+        const y=from==='bottom'?r.bottom-2:from==='top'?r.top+2:r.top+r.height/2
+        const x=r.left+r.width/2, destX=d.left+d.width/2
+        const destY=from==='middle'?d.top+d.height*to/1440+(y-s.top-s.height*(15*60)/1440):d.top+d.height*to/1440
+        const pointer=(type,clientX,clientY)=>event.dispatchEvent(new win.PointerEvent(type,{bubbles:true,cancelable:true,pointerId:51,pointerType:'mouse',button:0,clientX,clientY}))
+        pointer('pointerdown',x,y);pointer('pointermove',destX,destY);pointer('pointerup',destX,destY)
+      })
+    }
+    cy.get('@days').then(({first,second})=>cy.get('@moving').then(id=>{
+      cy.intercept('PATCH','/api/v1/lessons/'+id).as('change')
+      drag(id,second,'middle',15*60+15)
+      cy.wait('@change').its('response.statusCode').should('eq',200)
+      cy.get('[data-time-grid-date="'+second+'"] .sx__time-grid-event[data-event-id="'+id+'"]').should('exist')
+      api('lessons').then(({body})=>{const item=body.lessons.find(l=>l.id===id);expect(item.start).to.eq(iso(second,'15:15'));expect(item.end).to.eq(iso(second,'16:15'))})
+      drag(id,second,'bottom',16*60+30)
+      cy.wait('@change').its('response.statusCode').should('eq',200)
+      api('lessons').then(({body})=>expect(body.lessons.find(l=>l.id===id).end).to.eq(iso(second,'16:30')))
+      cy.get('.sx__time-grid-event[data-event-id="'+id+'"]').first().then(nodes=>{
+        const event=nodes[0],day=event.closest('[data-time-grid-date]'),r=event.getBoundingClientRect(),d=day.getBoundingClientRect(),win=event.ownerDocument.defaultView
+        const x=r.left+r.width/2,y=r.top+r.height/2,destY=y+d.height*105/1440
+        const pointer=(type,clientY)=>event.dispatchEvent(new win.PointerEvent(type,{bubbles:true,cancelable:true,pointerId:52,pointerType:'mouse',button:0,clientX:x,clientY}))
+        pointer('pointerdown',y);pointer('pointermove',destY);pointer('pointerup',destY)
+      })
+      cy.wait('@change').its('response.statusCode').should('eq',409)
+      cy.contains('уже занят').should('be.visible')
+      api('lessons').then(({body})=>expect(body.lessons.find(l=>l.id===id).start).to.eq(iso(second,'15:15')))
+      api('lessons/'+id,'DELETE')
+      cy.get('@blocking').then(block=>api('lessons/'+block,'DELETE'))
+    }))
   })
 })

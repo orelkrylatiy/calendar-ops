@@ -242,7 +242,7 @@ function accessDialog(student){
   openDialog(dialog)
 }
 function helpPanel(host){
-  host.append(el('section',{class:'help-panel'},el('h2',{},'Как пользоваться календарём'),el('p',{},'Нажмите свободную ячейку или выделите мышью интервал. Правый клик на свободном времени также открывает создание. Нажмите занятие для подробностей. Потяните нижний край события мышью, чтобы изменить окончание.'),el('h3',{},'Репетитор'),el('p',{},'Кнопка «Доступность» открывает интервалы. Включите режим отметки, выделите время, сохраните. Занятые уроками часы автоматически исключаются.'),el('h3',{},'Ученики и оплата'),el('p',{},'Администратор создаёт и закрепляет учеников; репетитор работает только с назначенными учениками. Выберите его в занятии, отметьте договорённость и оплату. Администратор выдаёт личную ссылку или приглашение.'),el('h3',{},'Горячие клавиши'),el('p',{},'N — новое занятие, A — доступность, Esc — закрыть диалог. Тема сохраняется на устройстве.')))
+  host.append(el('section',{class:'help-panel'},el('h2',{},'Как пользоваться календарём'),el('p',{},'Нажмите свободную ячейку или выделите мышью интервал. Правый клик на свободном времени также открывает создание. Нажмите занятие для подробностей. Перетащите событие мышью, чтобы изменить день или время; потяните верхний или нижний край, чтобы изменить длительность. Шаг — 15 минут.'),el('h3',{},'Репетитор'),el('p',{},'Кнопка «Доступность» открывает интервалы. Включите режим отметки, выделите время, сохраните. Занятые уроками часы автоматически исключаются.'),el('h3',{},'Ученики и оплата'),el('p',{},'Администратор создаёт и закрепляет учеников; репетитор работает только с назначенными учениками. Выберите его в занятии, отметьте договорённость и оплату. Администратор выдаёт личную ссылку или приглашение.'),el('h3',{},'Горячие клавиши'),el('p',{},'N — новое занятие, A — доступность, Esc — закрыть диалог. Тема сохраняется на устройстве.')))
 }
 function inviteDialog(){
   const dialog=el('dialog',{class:'dialog'})
@@ -293,47 +293,94 @@ function render(){
   if(view==='help'){helpPanel(host);return}
   if(view==='stats'){host.append(el('div',{class:'metrics'},el('article',{},el('span',{class:'muted'},'Прошло по расписанию'),el('strong',{},lessons.filter(occurred).length)),el('article',{},el('span',{class:'muted'},'Предстоит'),el('strong',{},lessons.filter(l=>activeLesson(l)&&!occurred(l)).length)),...Object.entries(paymentStatuses).map(([key,label])=>el('article',{},el('span',{class:'muted'},label),el('strong',{},lessons.filter(l=>activeLesson(l)&&paymentOf(l)===key).length))),el('article',{},el('span',{class:'muted'},'Пробные'),el('strong',{},lessons.filter(l=>activeLesson(l)&&typeOf(l)==='trial').length))));return}
   if(view==='board'){board(host);return}
-  const mount=el('div',{class:'calendar-host'});host.append(mount)
+  const mount=el('div',{class:'calendar-host'+(canEdit()?' editable-grid':'')});host.append(mount)
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'
   controls=createCalendarControlsPlugin()
   const calendars=Object.fromEntries(Object.entries(statusColors).map(([key,[main,container,onContainer]])=>[key,{colorName:key,lightColors:{main,container,onContainer},darkColors:{main,container:'#263142',onContainer:'#f0f3f8'}}]))
-  calendar=createCalendar({locale:'ru-RU',timezone:zone,firstDayOfWeek:1,views:[createViewDay(),createViewWeek(),createViewMonthGrid(),createViewList()],defaultView:calendarView||(matchMedia('(max-width: 700px)').matches?'day':'week'),...(selectedDate?{selectedDate}:{}),plugins:[controls,createCurrentTimePlugin()],calendars,isDark:theme==='dark',weekOptions:{gridStep:30,gridHeight},
+  calendar=createCalendar({locale:'ru-RU',timezone:zone,firstDayOfWeek:1,views:[createViewDay(),createViewWeek(),createViewMonthGrid(),createViewList()],defaultView:calendarView||(matchMedia('(max-width: 700px)').matches?'day':'week'),...(selectedDate?{selectedDate}:{}),plugins:[controls,createCurrentTimePlugin()],calendars,isDark:theme==='dark',weekOptions:{gridStep:15,gridHeight},
     backgroundEvents:showAvailability()?freeSlots.filter(s=>account.role==='tutor'||s.tutor_id===selectedTutor).map(s=>({start:Temporal.Instant.from(s.start).toZonedDateTimeISO(zone),end:Temporal.Instant.from(s.end).toZonedDateTimeISO(zone),style:{backgroundColor:theme==='dark'?'#153b2a':'#dcfce7',border:'1px dashed '+(theme==='dark'?'#32794f':'#86efac'),pointerEvents:'none'},title:'Свободное время'})):[],
     events:visible().map(l=>({id:l.id,title:[statuses[statusOf(l)],lessonTypes[typeOf(l)],shared?'':paymentStatuses[paymentOf(l)],l.title,subjectLabel(l.subject)].filter(Boolean).join(' · ')+' · '+(account.role==='student'?l.tutor_name:l.student_name),calendarId:statusOf(l),_options:{additionalClasses:['lesson-event','status-'+statusOf(l),'type-'+typeOf(l),'payment-'+paymentOf(l)]},start:Temporal.Instant.from(l.start).toZonedDateTimeISO(zone),end:Temporal.Instant.from(l.end).toZonedDateTimeISO(zone),description:[statuses[statusOf(l)],lessonTypes[typeOf(l)],shared?'':paymentStatuses[paymentOf(l)],l.tutor_name,l.student_name,subjectLabel(l.subject),timeRange(l.start,l.end)].filter(Boolean).join(' · ')})),
-    callbacks:{onEventClick(event){if(Date.now()<suppressClickUntil)return;const lesson=lessons.find(l=>l.id===event.id);if(lesson)lessonDialog(lesson)},onClickDate(date){if(canEdit()){const at=Number(date.toPlainDateTime({hour:9}).toZonedDateTime(zone).epochMilliseconds);availabilityMode?slotDialog(null,at):lessonDialog(null,at)}},onClickDateTime(dateTime){if(Date.now()<suppressClickUntil)return;const at=Number(dateTime.epochMilliseconds);if(availabilityMode&&canAvailability())slotDialog(null,at);else if(canEdit()){const free=showAvailability()?freeSlots.find(s=>(account.role==='tutor'||s.tutor_id===selectedTutor)&&Date.parse(s.start)<=at&&Date.parse(s.end)>at):null;lessonDialog(null,at,free?.end)}}}})
+    callbacks:{onEventClick(event){if(Date.now()<suppressClickUntil)return;const lesson=lessons.find(l=>l.id===event.id);if(lesson)lessonDialog(lesson)},onClickDate(date){if(canEdit()){const at=Number(date.toPlainDateTime({hour:9}).toZonedDateTime(zone).epochMilliseconds);availabilityMode?slotDialog(null,at):lessonDialog(null,at)}},onClickDateTime(dateTime){if(Date.now()<suppressClickUntil)return;const at=Number(dateTime.round({smallestUnit:'minute',roundingIncrement:15,roundingMode:'floor'}).epochMilliseconds);if(availabilityMode&&canAvailability())slotDialog(null,at);else if(canEdit()){const free=showAvailability()?freeSlots.find(s=>(account.role==='tutor'||s.tutor_id===selectedTutor)&&Date.parse(s.start)<=at&&Date.parse(s.end)>at):null;lessonDialog(null,at,free?.end)}}}})
   calendar.render(mount)
   installGridInteractions(mount,zone)
 }
 function installGridInteractions(mount,zone){
-  let drag=null,preview=null
-  const getTime=(day,y)=>{const r=day.getBoundingClientRect();const minutes=Math.max(0,Math.min(1410,Math.floor((y-r.top)/r.height*1440/30)*30));return Temporal.PlainDate.from(day.dataset.timeGridDate).toPlainDateTime({hour:Math.floor(minutes/60),minute:minutes%60}).toZonedDateTime(zone).epochMilliseconds}
+  const step=15, last=1440-step
+  let drag=null,preview=null,saving=false
+  const dateKey=ms=>Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(zone).toPlainDate().toString()
+  const wallMinute=ms=>{const z=Temporal.Instant.fromEpochMilliseconds(ms).toZonedDateTimeISO(zone);return z.hour*60+z.minute+z.second/60}
+  const rawMinute=(day,y)=>{const rect=day.getBoundingClientRect();return Math.max(0,Math.min(1440,(y-rect.top)/rect.height*1440))}
+  const floorMinute=(day,y)=>Math.min(last,Math.floor(rawMinute(day,y)/step)*step)
+  const snapMinute=value=>Math.max(0,Math.min(1440,Math.round(value/step)*step))
+  const at=(day,minute)=>Temporal.PlainDate.from(day.dataset.timeGridDate).add({days:minute===1440?1:0}).toPlainDateTime({hour:Math.floor(minute%1440/60),minute:minute%60}).toZonedDateTime(zone).epochMilliseconds
+  const dayAt=x=>Array.from(mount.querySelectorAll('[data-time-grid-date]')).find(day=>{const r=day.getBoundingClientRect();return x>=r.left&&x<r.right})
   const create=(start,end)=>{if(availabilityMode&&canAvailability())slotDialog(null,start,end);else if(canEdit())lessonDialog(null,start,end?new Date(end).toISOString():undefined,!!end)}
-  const cleanup=()=>{preview?.remove();preview=null;drag=null}
+  const cleanup=()=>{drag?.event?.classList.remove('drag-source');mount.classList.remove('grid-dragging');preview?.remove();preview=null;drag=null}
+  const draw=(day,start,end,kind)=>{
+    if(!preview)preview=el('div',{class:'range-preview '+(kind==='select'?'':'event-drag-preview')})
+    if(preview.parentElement!==day)day.append(preview)
+    const key=day.dataset.timeGridDate,top=dateKey(start)<key?0:wallMinute(start),bottom=dateKey(end)>key?1440:wallMinute(end)
+    preview.style.top=top/1440*100+'%';preview.style.height=Math.max(step,bottom-top)/1440*100+'%'
+    preview.textContent=timeFmt.format(new Date(start))+' – '+timeFmt.format(new Date(end))
+  }
+  const proposal=(d,e)=>{
+    if(d.kind==='select'){
+      const minute=floorMinute(d.day,e.clientY),start=at(d.day,Math.min(d.minute,minute)),end=at(d.day,Math.max(d.minute,minute)+step)
+      return {day:d.day,start,end}
+    }
+    if(d.kind==='move'){
+      const day=dayAt(e.clientX);if(!day)return null
+      const minute=Math.min(last,snapMinute(rawMinute(day,e.clientY)-d.offset)),start=at(day,minute)
+      return {day,start,end:start+(d.end-d.start)}
+    }
+    const boundary=at(d.day,snapMinute(rawMinute(d.day,e.clientY)))
+    if(d.kind==='resize-end')return boundary>d.start?{day:d.day,start:d.start,end:boundary}:null
+    return boundary<d.end?{day:d.day,start:boundary,end:d.end}:null
+  }
   mount.addEventListener('pointerdown',e=>{
-    if(!canEdit()||e.button!==0||e.pointerType==='touch')return
+    if(!canEdit()||saving||e.button!==0||e.pointerType==='touch'||drag)return
     const day=e.target.closest('[data-time-grid-date]');if(!day)return
     const event=e.target.closest('.sx__event')
-    if(event){const rect=event.getBoundingClientRect(),lesson=lessons.find(l=>l.id===event.dataset.eventId);if(!lesson||!event.classList.contains('sx__time-grid-event')||e.clientY<rect.bottom-8||rect.height<20)return;drag={day,start:Date.parse(lesson.start),y:e.clientY,resize:lesson};e.preventDefault()}
-    else drag={day,start:getTime(day,e.clientY),y:e.clientY}
-    try{day.setPointerCapture(e.pointerId)}catch{}
+    if(event){
+      if(availabilityMode||!event.classList.contains('sx__time-grid-event'))return
+      const lesson=lessons.find(l=>l.id===event.dataset.eventId);if(!lesson)return
+      const start=Date.parse(lesson.start),end=Date.parse(lesson.end),rect=event.getBoundingClientRect()
+      const key=day.dataset.timeGridDate,startsHere=dateKey(start)===key,endsHere=dateKey(end)===key||(dateKey(end)===Temporal.PlainDate.from(key).add({days:1}).toString()&&wallMinute(end)===0)
+      const edge=Math.min(7,rect.height/4)
+      const kind=endsHere&&e.clientY>=rect.bottom-edge?'resize-end':startsHere&&e.clientY<=rect.top+edge?'resize-start':startsHere?'move':null
+      if(!kind)return
+      drag={day,event,lesson,kind,start,end,offset:rawMinute(day,e.clientY)-wallMinute(start),x:e.clientX,y:e.clientY,pointer:e.pointerId}
+    }else drag={day,kind:'select',minute:floorMinute(day,e.clientY),x:e.clientX,y:e.clientY,pointer:e.pointerId}
+    try{(event||day).setPointerCapture(e.pointerId)}catch{}
   })
   mount.addEventListener('pointermove',e=>{
-    if(!drag||Math.abs(e.clientY-drag.y)<6&&!preview)return
-    if(!preview){preview=el('div',{class:'range-preview'});drag.day.append(preview)}
-    const end=getTime(drag.day,e.clientY),r=drag.day.getBoundingClientRect()
-    const first=Math.max(0,Math.min(drag.y,e.clientY)-r.top),last=Math.min(r.height,Math.max(drag.y,e.clientY)-r.top)
-    preview.style.top=first+'px';preview.style.height=Math.max(8,last-first)+'px'
-    drag.end=end
+    if(!drag){
+      const event=e.target.closest('.sx__time-grid-event')
+      if(event){const r=event.getBoundingClientRect(),edge=Math.min(7,r.height/4);event.style.cursor=e.clientY<=r.top+edge||e.clientY>=r.bottom-edge?'ns-resize':'grab'}
+      return
+    }
+    if(e.pointerId!==drag.pointer||!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<5)return
+    e.preventDefault();drag.moved=true;mount.classList.add('grid-dragging');drag.event?.classList.add('drag-source')
+    const next=proposal(drag,e)
+    if(!next){preview?.remove();preview=null;return}
+    draw(next.day,next.start,next.end,drag.kind)
   })
-  mount.addEventListener('pointerup',e=>{
-    if(!drag)return
-    const d=drag,wasDrag=!!preview;cleanup()
-    if(wasDrag){suppressClickUntil=Date.now()+400;const start=Math.min(d.start,d.end),end=Math.max(d.start,d.end)+1800000;if(d.resize){const newEnd=d.end+1800000;if(newEnd>d.start)api('lessons/'+d.resize.id,'PATCH',{end:new Date(newEnd).toISOString()}).then(refresh).catch(e=>notice(e.message));else notice('Окончание должно быть позже начала')}else create(start,end)}
-    else if(d.day.hasPointerCapture(e.pointerId))d.day.releasePointerCapture(e.pointerId)
+  mount.addEventListener('pointerup',async e=>{
+    if(!drag||e.pointerId!==drag.pointer)return
+    const d=drag,moved=d.moved,next=moved?proposal(d,e):null;cleanup()
+    if(!moved)return
+    suppressClickUntil=Date.now()+500
+    if(!next)return
+    if(d.kind==='select'){create(next.start,next.end);return}
+    if(next.start===d.start&&next.end===d.end)return
+    saving=true
+    try{await api('lessons/'+d.lesson.id,'PATCH',{start:new Date(next.start).toISOString(),end:new Date(next.end).toISOString()});await refresh();notice('Время занятия изменено')}
+    catch(error){notice(error.message)}
+    finally{saving=false}
   })
   mount.addEventListener('pointercancel',cleanup)
   mount.addEventListener('lostpointercapture',cleanup)
-  mount.addEventListener('contextmenu',e=>{if(!canEdit()||e.target.closest('.sx__event'))return;const day=e.target.closest('[data-time-grid-date]');if(day){e.preventDefault();create(getTime(day,e.clientY))}})
+  mount.addEventListener('contextmenu',e=>{if(!canEdit()||saving||e.target.closest('.sx__event'))return;const day=e.target.closest('[data-time-grid-date]');if(day){e.preventDefault();create(at(day,floorMinute(day,e.clientY)))}})
   mount.addEventListener('pointerover',e=>{const event=e.target.closest('[data-event-id]');if(!event)return;const l=lessons.find(x=>x.id===event.dataset.eventId);if(l)event.title=[l.title,l.student_name,l.tutor_name,statuses[statusOf(l)],lessonTypes[typeOf(l)],shared?'':paymentStatuses[paymentOf(l)],subjectLabel(l.subject),timeRange(l.start,l.end)].filter(Boolean).join(' · ')})
 }
 async function refresh(){
