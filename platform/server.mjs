@@ -14,6 +14,9 @@ const subjects = ['unspecified','slovak','italian','german','english','spanish']
 const languages = [...subjects.filter(x=>x!=='unspecified'),'slavic']
 const labels={slovak:'Словацкий язык',slavic:'Славянские языки',italian:'Итальянский язык',german:'Немецкий язык',english:'Английский язык',spanish:'Испанский язык'}
 const tutorLanguages=value=>{if(!Array.isArray(value)||!value.length||value.some(x=>!languages.includes(x)))fail(400,'Выберите языки репетитора');return [...new Set(value)]}
+const amount=value=>{if(value===null)return null;if(!Number.isSafeInteger(value)||value<0||value>100000000)fail(400,'Некорректная сумма в центах');return value}
+const financialKeys=['price_cents','payout_cents']
+const lessonView=(lesson,account)=>{if(account.role==='admin')return lesson;const copy={...lesson};for(const key of financialKeys)delete copy[key];return copy}
 const description=value=>{if(typeof value!=='string'||value.trim().length>2000)fail(400,'Описание: до 2000 символов');return value.trim()}
 const subject = value => {if(!subjects.includes(value))fail(400,'Выберите предмет');return value}
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }) }
@@ -105,6 +108,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   tx(()=>{
     const cols=new Set(all('PRAGMA table_info(users)').map(c=>c.name))
     if(!cols.has('description'))db.exec("ALTER TABLE users ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+    if(!cols.has('default_price_cents'))db.exec('ALTER TABLE users ADD COLUMN default_price_cents INTEGER')
+    if(!cols.has('default_payout_cents'))db.exec('ALTER TABLE users ADD COLUMN default_payout_cents INTEGER')
     if(!cols.has('languages'))db.exec("ALTER TABLE users ADD COLUMN languages TEXT NOT NULL DEFAULT '[]'")
     if(!all('PRAGMA table_info(invites)').some(c=>c.name==='languages'))db.exec("ALTER TABLE invites ADD COLUMN languages TEXT NOT NULL DEFAULT '[]'")
   })
@@ -132,6 +137,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const columns=new Set(all('PRAGMA table_info(lessons)').map(c=>c.name))
     if(!columns.has('lesson_type')) db.exec("ALTER TABLE lessons ADD COLUMN lesson_type TEXT NOT NULL DEFAULT 'regular' CHECK(lesson_type IN ('regular','trial'))")
     if(!columns.has('payment_status')) db.exec("ALTER TABLE lessons ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK(payment_status IN ('unpaid','paid'))")
+    if(!columns.has('price_cents'))db.exec('ALTER TABLE lessons ADD COLUMN price_cents INTEGER')
+    if(!columns.has('payout_cents'))db.exec('ALTER TABLE lessons ADD COLUMN payout_cents INTEGER')
     if(!columns.has('lesson_subject')){
       db.exec("ALTER TABLE lessons ADD COLUMN lesson_subject TEXT NOT NULL DEFAULT 'unspecified'")
       db.exec("UPDATE lessons SET lesson_subject=COALESCE((SELECT subject FROM users WHERE id=lessons.student_id),'unspecified')")
@@ -186,6 +193,10 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
         if(!languages.includes(lessonSubject)||!JSON.parse(get("SELECT languages FROM users WHERE id=? AND role='tutor'",tutor)?.languages||'[]').includes(lessonSubject))fail(400,'Этот язык не назначен репетитору')
       }
       const title=previous&&data.subject===undefined?previous.title:labels[lessonSubject]
+      if(account.role!=='admin'&&financialKeys.some(key=>Object.hasOwn(data,key)))fail(403,'Тарифы изменяет только администратор')
+      const defaults=get('SELECT default_price_cents,default_payout_cents FROM users WHERE id=?',tutor)
+      const price=amount(Object.hasOwn(data,'price_cents')?data.price_cents:previous?previous.price_cents:defaults?.default_price_cents??null)
+      const payout=amount(Object.hasOwn(data,'payout_cents')?data.payout_cents:previous?previous.payout_cents:defaults?.default_payout_cents??null)
       const type=input.lesson_type ?? 'regular', payment=input.payment_status ?? 'unpaid', receipt=input.receipt_received ?? 0
       if(!['regular','trial'].includes(type)) fail(400,'Некорректный тип занятия')
       if(!['paid','unpaid'].includes(payment)||![0,1].includes(receipt)) fail(400,'Некорректная отметка оплаты')
@@ -197,12 +208,12 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(get('SELECT role FROM users WHERE id=?',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=?',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
       if(status!=='cancelled'&&get("SELECT id FROM lessons WHERE status!='cancelled' AND id!=? AND (tutor_id=? OR student_id=?) AND start<? AND end>?",id||'',tutor,student,end,start)) fail(409,'В это время преподаватель или ученик уже занят')
       const lessonId=id||randomUUID()
-      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=? WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,id)
-      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject) VALUES(?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject)
+      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=? WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,id)
+      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout)
       if(account.role==='admin') run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
       const lesson=get('SELECT * FROM lessons WHERE id=?',lessonId)
       run('INSERT INTO audit(actor,action,lesson_id,before,after,created) VALUES(?,?,?,?,?,?)',account.id,id?'updated':'created',lessonId,previous?JSON.stringify(previous):null,JSON.stringify(lesson),new Date().toISOString())
-      return lesson
+      return lessonView(lesson,account)
     })
   }
   async function handle(req,res) {
@@ -272,7 +283,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     if(method==='GET'&&path==='/api/v1/me') return json(res,200,{user:account})
     const roster=(where='',...args)=>all("SELECT u.id,u.name,u.role,u.guest,u.subject,u.description FROM users u WHERE u.role='student' "+where+" ORDER BY u.name",...args).map(u=>({...u,tutors:all("SELECT t.id,t.name FROM users t JOIN tutor_students ts ON t.id=ts.tutor_id WHERE ts.student_id=?"+(account.role==='tutor'?' AND t.id=?':'')+" ORDER BY t.name",u.id,...(account.role==='tutor'?[account.id]:[]))}))
     if(method==='GET'&&path==='/api/v1/users'){
-      admin(account);return json(res,200,{users:all("SELECT id,username,name,role,guest,languages FROM users WHERE role!='student' ORDER BY name").map(withLanguages).concat(roster())})
+      admin(account);return json(res,200,{users:all("SELECT id,username,name,role,guest,languages,default_price_cents,default_payout_cents FROM users WHERE role!='student' ORDER BY name").map(withLanguages).concat(roster())})
     }
     if(method==='GET'&&path==='/api/v1/students'){
       if(account.role==='student') fail(403,'Недостаточно прав')
@@ -329,7 +340,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     if(method==='PATCH'&&tutorMatch){
       admin(account);const data=await body(req)
       if(!get("SELECT id FROM users WHERE id=? AND role='tutor'",tutorMatch[1]))fail(404,'Репетитор не найден')
-      run('UPDATE users SET languages=? WHERE id=?',JSON.stringify(tutorLanguages(data.languages)),tutorMatch[1])
+      const old=get('SELECT languages,default_price_cents,default_payout_cents FROM users WHERE id=?',tutorMatch[1])
+      run('UPDATE users SET languages=?,default_price_cents=?,default_payout_cents=? WHERE id=?',data.languages===undefined?old.languages:JSON.stringify(tutorLanguages(data.languages)),data.default_price_cents===undefined?old.default_price_cents:amount(data.default_price_cents),data.default_payout_cents===undefined?old.default_payout_cents:amount(data.default_payout_cents),tutorMatch[1])
       return json(res,200,{ok:true})
     }
     if(method==='POST'&&path==='/api/v1/invites'){
@@ -366,7 +378,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     }
     if(method==='GET'&&path==='/api/v1/lessons'){
       const clause=account.role==='admin'?'':account.role==='tutor'?' WHERE l.tutor_id=?':' WHERE l.student_id=?'
-      const lessons=all(selectLessons+clause+' ORDER BY l.start',...(clause?[account.id]:[]))
+      const lessons=all(selectLessons+clause+' ORDER BY l.start',...(clause?[account.id]:[])).map(l=>lessonView(l,account))
       return json(res,200,{lessons})
     }
     if(method==='POST'&&path==='/api/v1/lessons') return json(res,201,{lesson:saveLesson(account,await body(req))})

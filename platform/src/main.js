@@ -4,6 +4,7 @@ import { createCurrentTimePlugin } from '@schedule-x/current-time/src'
 import { createCalendarControlsPlugin } from '@schedule-x/calendar-controls/src'
 import '../../packages/theme-default/src/calendar.scss'
 import './style.css'
+import { summarize, groupStats, monthBounds } from './analytics.js'
 
 const root=document.querySelector('#app')
 const embed=location.pathname==='/embed'
@@ -30,12 +31,16 @@ const languageChecks=(selected=[])=>el('fieldset',{class:'payment-panel'},el('le
 const tutorLanguageOptions=id=>(account.role==='tutor'?(account.languages||[]):(users.find(u=>u.id===id)?.languages||[])).map(id=>[id,subjectLabel(id)])
 const paymentStatuses={unpaid:'Не оплачено',paid:'Оплачено'}
 const typeOf=l=>l.lesson_type==='trial'?'trial':'regular'
+const money=cents=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'EUR',maximumFractionDigits:2}).format(cents/100)
+const moneyInput=(name,value)=>{const node=el('input',{name,type:'number',min:'0',max:'1000000',step:'0.01',placeholder:'Не задано',value:value==null?'':String(value/100)});return node}
+const toCents=value=>value===''?null:Math.round(Number(value)*100)
 const paymentOf=l=>l.payment_status==='paid'?'paid':'unpaid'
 const durationOf=l=>Math.round((Date.parse(l.end)-Date.parse(l.start))/60000)
 const canEdit=()=>!!account&&['admin','tutor'].includes(account.role)&&!offline&&!embed&&!shared
-const resetFilters=()=>{selectedTutor='';selectedStudent='';selectedStatus='';selectedPayment='';selectedType='';selectedDate=null;availabilityMode=false;availabilityOpen=false;filtersOpen=false;calendarView=null;availabilityPrompted=false}
+const resetFilters=()=>{statsTutor='';statsSubject='';statsStudent='';selectedTutor='';selectedStudent='';selectedStatus='';selectedPayment='';selectedType='';selectedDate=null;availabilityMode=false;availabilityOpen=false;filtersOpen=false;calendarView=null;availabilityPrompted=false}
 const CACHE='calendar-ops-snapshot-v1'
 let availabilityPrompted=false
+let statsMonth=new Date().getFullYear()+'-'+String(new Date().getMonth()+1).padStart(2,'0'),statsTutor='',statsSubject='',statsStudent=''
 let account=null, lessons=[], users=[], calendar=null, offline=false, view='calendar', selectedTutor='', selectedStudent='', selectedStatus='', selectedPayment='', selectedType='', slots=[], freeSlots=[], availabilityMode=false, selectedDate=null, calendarView=null, controls=null, authMode='login'
 const el=(tag,attrs={},...children)=>{
   const node=document.createElement(tag)
@@ -134,7 +139,7 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
     el('div',{class:'date-fields'},field('Начало (24 ч)',input('start','text',{value:localInput(start).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'09:00',maxlength:'5'})),field('Конец (24 ч)',input('end','text',{value:localInput(end).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'10:00',maxlength:'5'}))),
     el('p',{class:'form-hint'},'Если конец раньше начала, занятие заканчивается на следующий день.'),
     field('Статус занятия',select('status',Object.entries(statuses),lesson?statusOf(lesson):'tentative')),el('p',{class:'form-hint'},'Предварительное занятие резервирует время.'),
-    el('fieldset',{class:'payment-panel'},el('legend',{},'Оплата'),field('Статус оплаты',select('payment_status',Object.entries(paymentStatuses),lesson?paymentOf(lesson):'unpaid')),el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'receipt_received',value:'1',...(lesson?.receipt_received===1?{checked:''}:{})}),'Чек получен'),el('p',{class:'form-hint'},'Ручная отметка, не банковское подтверждение.')),
+    el('fieldset',{class:'payment-panel'},el('legend',{},'Оплата'),account.role==='admin'?field('Стоимость занятия, EUR',moneyInput('price_cents',lesson?.price_cents)):null,account.role==='admin'?field('Выплата репетитору, EUR',moneyInput('payout_cents',lesson?.payout_cents)):null,field('Статус оплаты',select('payment_status',Object.entries(paymentStatuses),lesson?paymentOf(lesson):'unpaid')),el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'receipt_received',value:'1',...(lesson?.receipt_received===1?{checked:''}:{})}),'Чек получен'),el('p',{class:'form-hint'},'Ручная отметка, не банковское подтверждение.')),
     el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
   const tutorField=form.elements.tutor_id, subjectField=form.elements.subject
   const syncLanguages=()=>{
@@ -146,6 +151,8 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
     subjectField.setCustomValidity(opts.length?'':'Администратор должен назначить языки репетитору')
   }
   tutorField?.addEventListener('change',syncLanguages);syncLanguages()
+  const syncRates=()=>{if(lesson||account.role!=='admin')return;const tutor=users.find(u=>u.id===tutorField.value);form.elements.price_cents.value=tutor?.default_price_cents==null?'':String(tutor.default_price_cents/100);form.elements.payout_cents.value=tutor?.default_payout_cents==null?'':String(tutor.default_payout_cents/100)}
+  tutorField?.addEventListener('change',syncRates);syncRates()
   const dayField=form.elements.lesson_date,startField=form.elements.start,endField=form.elements.end,preset=form.elements.duration_preset
   const startTime=()=>new Date(dayField.value+'T'+startField.value)
   const endTime=()=>{const a=startTime(),b=new Date(dayField.value+'T'+endField.value);if(b<a)b.setDate(b.getDate()+1);return b}
@@ -157,6 +164,7 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
   preset.addEventListener('change',()=>{if(preset.value!=='custom'){duration=Number(preset.value)*60000;syncEnd()}else endField.focus()})
   form.addEventListener('submit',async e=>{e.preventDefault();const submit=form.querySelector('button[type=submit]');submit.disabled=true;try{
     const data=Object.fromEntries(new FormData(form));delete data.duration_preset;delete data.lesson_date;data.receipt_received=form.elements.receipt_received.checked?1:0;data.start=startTime().toISOString();data.end=endTime().toISOString();if(lesson&&data.subject===lesson.subject&&(!data.tutor_id||data.tutor_id===lesson.tutor_id))delete data.subject
+    if(account.role==='admin'){data.price_cents=toCents(data.price_cents);data.payout_cents=toCents(data.payout_cents)}
     if(lesson&&data.payment_status===paymentOf(lesson))delete data.payment_status
     if(lesson&&data.receipt_received===(lesson.receipt_received??0))delete data.receipt_received
     await api('lessons'+(lesson?'/'+lesson.id:''),lesson?'PATCH':'POST',data);dialog.close();await refresh()
@@ -217,8 +225,8 @@ function studentProfile(student){
   dialog.append(form);openDialog(dialog)
 }
 function editTutor(tutor){
-  const dialog=el('dialog',{class:'dialog'}),form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},tutor.name),button('×',()=>dialog.close(),'icon')),languageChecks(tutor.languages),el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
-  form.addEventListener('submit',async e=>{e.preventDefault();try{await api('tutors/'+tutor.id,'PATCH',{languages:new FormData(form).getAll('languages')});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}})
+  const dialog=el('dialog',{class:'dialog'}),form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},tutor.name),button('×',()=>dialog.close(),'icon')),languageChecks(tutor.languages),field('Стоимость занятия по умолчанию, EUR',moneyInput('default_price_cents',tutor.default_price_cents)),field('Выплата за занятие по умолчанию, EUR',moneyInput('default_payout_cents',tutor.default_payout_cents)),el('p',{class:'form-hint'},'Тарифы применяются к новым занятиям; старые суммы не меняются.'),el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
+  form.addEventListener('submit',async e=>{e.preventDefault();try{await api('tutors/'+tutor.id,'PATCH',{languages:new FormData(form).getAll('languages'),default_price_cents:toCents(form.elements.default_price_cents.value),default_payout_cents:toCents(form.elements.default_payout_cents.value)});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}})
   dialog.append(form);openDialog(dialog)
 }
 function studentDialog(){
@@ -259,6 +267,37 @@ function board(host){
   for(const {date,lessons:items} of groups.values())grid.append(el('section',{class:'column'},el('h3',{},dayFmt.format(date),el('span',{},items.length)),items.map(card)))
   host.append(groups.size?grid:el('div',{class:'empty'},'Занятий пока нет.'))
 }
+function adminStats(host){
+  const filters=el('div',{class:'stats-filters'},field('Месяц',input('stats_month','month',{value:statsMonth})),field('Репетитор',select('stats_tutor',[['','Все'],...tutorOptions()],statsTutor)),field('Язык',select('stats_subject',[['','Все'],...Object.entries(languages),['unspecified','Не указан']],statsSubject)),field('Ученик',select('stats_student',[['','Все'],...studentOptions()],statsStudent)))
+  const change=(name,set)=>filters.querySelector('[name='+name+']').addEventListener('change',e=>{set(e.target.value);render()})
+  change('stats_month',v=>{if(v)statsMonth=v});change('stats_tutor',v=>statsTutor=v);change('stats_subject',v=>statsSubject=v);change('stats_student',v=>statsStudent=v)
+  filters.append(button('Сбросить',()=>{statsMonth=localInput(new Date()).slice(0,7);statsTutor='';statsSubject='';statsStudent='';render()}))
+  const now=Date.now(),bounds=monthBounds(statsMonth)
+  const relevant=lessons.filter(l=>(!statsTutor||l.tutor_id===statsTutor)&&(!statsSubject||l.subject===statsSubject)&&(!statsStudent||l.student_id===statsStudent))
+  const current=summarize(relevant,bounds.start,bounds.end,now)
+  const next30=new Date(now);next30.setDate(next30.getDate()+30)
+  const forecast=summarize(relevant,now,next30.getTime(),now)
+  const allStudents=users.filter(u=>u.role==='student'),allTutors=users.filter(u=>u.role==='tutor')
+  const kpi=(label,value,hint)=>el('article',{class:'stats-kpi'},el('span',{class:'muted'},label),el('strong',{},value),el('small',{},hint))
+  const metricMoney=(value,count)=>count?money(value):'—'
+  host.append(el('div',{class:'stats-dashboard'},el('h2',{},'Обзор школы'),el('p',{class:'muted'},'Учёт по дате начала занятия · EUR · '+statsMonth),filters,
+    el('section',{class:'stats-kpis'},kpi('Всего учеников',allStudents.length,'Вся школа, вне фильтров'),kpi('Всего репетиторов',allTutors.length,'Вся школа, вне фильтров'),kpi('Учеников за период',current.students,'С занятиями по фильтрам'),kpi('Занятий',current.count,current.elapsed+' прошло · '+current.upcoming+' предстоит'),kpi('Часы занятий',current.hours.toFixed(1),'По длительности записей'),kpi('Оплаченная выручка',metricMoney(current.paid,current.paidKnown),current.paidCount+' оплачено; по дате урока'),kpi('Не оплачено за прошедшие',metricMoney(current.debt,current.debtKnown),current.debtCount+' записей без оплаты'),kpi('Плановая выручка',metricMoney(current.revenue,current.priced),'Все активные записи месяца'),kpi('Плановые выплаты',metricMoney(current.payout,current.payoutKnown),'Расчётные, не фактические'),kpi('Валовая маржа плана',metricMoney(current.margin,current.bothKnown),'Только записи с обеими суммами'),kpi('Прогноз на 30 дней',metricMoney(forecast.revenue,forecast.priced),forecast.count+' записей · включая предварительные'),kpi('К получению за 30 дней',metricMoney(forecast.unpaid,forecast.unpaidKnown),'Из будущих неоплаченных записей')),
+    el('p',{class:'stats-note'},'Стоимость заполнена для '+current.priced+' из '+current.count+' занятий; выплаты — '+current.payoutKnown+' из '+current.count+'. Прогноз включает только записанные занятия; неизвестные суммы не считаются нулём. Маржа не учитывает налоги и другие расходы. Оплата отмечается вручную.'),
+    el('section',{class:'stats-section'},el('h3',{},'Динамика по месяцам'),monthlyChart(relevant,statsMonth,now)),
+    el('section',{class:'stats-section'},el('h3',{},'По предметам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.subject||'unspecified'),subjectLabel)),
+    el('section',{class:'stats-section'},el('h3',{},'По репетиторам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.tutor_id),id=>users.find(u=>u.id===id)?.name||id)),
+    el('section',{class:'stats-section'},el('h3',{},'По ученикам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.student_id),id=>users.find(u=>u.id===id)?.name||id)),
+    el('section',{class:'stats-section'},el('h3',{},'Участники без занятий за период'),el('p',{},'Ученики: '+allStudents.filter(u=>!current.studentIds.has(u.id)).length+' из '+allStudents.length+' (с учётом фильтров)'),el('p',{},'Репетиторы: '+allTutors.filter(u=>!current.tutorIds.has(u.id)).length+' из '+allTutors.length+' (с учётом фильтров)'))))
+}
+function statsTable(rows,label){
+  const moneyCell=(v,n)=>n?money(v):'—'
+  return el('div',{class:'stats-table-scroll'},el('table',{class:'stats-table'},el('thead',{},el('tr',{},['Название','Ученики','Занятия','Часы','Оплачено','План','Выплаты','Маржа','Тарифы'].map(v=>el('th',{scope:'col'},v)))),el('tbody',{},rows.length?rows.map(({key,stats:s})=>el('tr',{},[label(key),s.students,s.count,s.hours.toFixed(1),moneyCell(s.paid,s.paidKnown),moneyCell(s.revenue,s.priced),moneyCell(s.payout,s.payoutKnown),moneyCell(s.margin,s.bothKnown),s.priced+'/'+s.count].map((v,i)=>el(i===0?'th':'td',i===0?{scope:'row'}:{},v)))):el('tr',{},el('td',{colspan:'9',class:'muted'},'Нет занятий за период')))))
+}
+function monthlyChart(lessons,month,now){
+  const [year,m]=month.split('-').map(Number),months=Array.from({length:6},(_,i)=>{const d=new Date(year,m-1-5+i,1),key=localInput(d).slice(0,7),b=monthBounds(key);return {key,stats:summarize(lessons,b.start,b.end,now)}})
+  const max=Math.max(1,...months.map(({stats:s})=>Math.max(s.paid,s.revenue)))
+  return el('div',{class:'stats-chart'},months.map(({key,stats:s})=>el('div',{class:'stats-chart-row'},el('span',{},key),el('div',{class:'stats-bars'},el('div',{class:'stats-bar plan',style:'width:'+s.revenue/max*100+'%','aria-label':'План '+money(s.revenue)}),el('div',{class:'stats-bar paid',style:'width:'+s.paid/max*100+'%','aria-label':'Оплачено '+money(s.paid)})),el('small',{},s.priced?money(s.paid)+' / '+money(s.revenue):'Нет тарифов'))),el('p',{class:'muted'},'Синий — план; зелёный — оплачено. Суммы по дате урока.'))
+}
 function render(){
   dispose();root.replaceChildren()
   const admin=account.role==='admin'&&!offline&&!embed&&!shared
@@ -266,7 +305,7 @@ function render(){
   const toolbar=el('div',{class:'toolbar'},el('div',{class:'workspace-title'},el('h1',{},view==='users'?'Участники':view==='board'?'Доска занятий':view==='stats'?'Статистика':view==='help'?'Помощь':'Расписание'),clock()),el('div',{class:'actions'},!embed&&!shared?button(fullscreen?'↙ В рабочее пространство':'↗ На весь экран',()=>{location.href=fullscreen?'/':'/calendar'}):null,(fullscreen||shared||embed)?themeButton():null,admin&&view==='users'?button('+ Ученик',studentDialog,'primary'):null,admin&&view==='users'?button('Пригласить',inviteDialog):null,admin&&view==='users'?button('Закрепить ученика',assignmentDialog):null,canEdit()&&view!=='users'?button('+ Занятие',()=>lessonDialog(),'primary'):null))
   const main=el('main',{class:'workspace-main'},toolbar,el('div',{id:'notice',role:'status',class:'notice'},offline?'Офлайн-копия. Изменения недоступны.':'')) 
   if(view==='help'&&!embed&&!offline&&!shared){const toggle=el('input',{type:'checkbox'});toggle.checked=optedIn();toggle.addEventListener('change',()=>{if(toggle.checked){try{localStorage.setItem(CACHE+'-enabled','1');snapshot()}catch{notice('Хранилище недоступно')}}else dropCache()});main.append(el('label',{class:'offline-option'},toggle,'Сохранять расписание на этом устройстве для офлайн-доступа'))}
-  if(!embed&&view==='stats')main.append(el('section',{class:'metrics'},...Object.entries(statuses).map(([status,label])=>el('button',{type:'button',class:'metric status-'+status+(selectedStatus===status?' selected':''),'aria-pressed':String(selectedStatus===status),onclick:()=>{selectedStatus=selectedStatus===status?'':status;render()}},statusBadge(status),el('strong',{},visible(false).filter(l=>statusOf(l)===status).length),el('span',{class:'sr-only'},label)))))
+  if(!embed&&view==='stats'&&!admin)main.append(el('section',{class:'metrics'},...Object.entries(statuses).map(([status,label])=>el('button',{type:'button',class:'metric status-'+status+(selectedStatus===status?' selected':''),'aria-pressed':String(selectedStatus===status),onclick:()=>{selectedStatus=selectedStatus===status?'':status;render()}},statusBadge(status),el('strong',{},visible(false).filter(l=>statusOf(l)===status).length),el('span',{class:'sr-only'},label)))))
   const host=el('section',{class:'surface'})
   if(['calendar','board'].includes(view)){
     const filters=el('div',{class:'filter'})
@@ -291,6 +330,7 @@ function render(){
   if(view==='users'&&!admin&&!canAvailability()){view='calendar';render();return}
   if(view==='users'){host.append(el('div',{class:'people'},users.map(u=>el('article',{},el('span',{class:'avatar'},u.name[0]),el('div',{},el('strong',{},u.name),el('small',{},u.guest?'Без аккаунта':u.role==='student'?'Аккаунт активирован':u.username||roles[u.role]),u.role==='student'?el('small',{},subjectLabel(u.subject)+' · '+(u.tutors?.map(t=>t.name).join(', ')||'Не закреплён')):null),el('span',{class:'pill'},roles[u.role]),admin&&u.role==='student'?button('Доступ',()=>accessDialog(u)):null,u.role==='student'?button('Карточка',()=>studentProfile(u)):null,admin&&u.role==='tutor'?button('Языки',()=>editTutor(u)):null))));return}
   if(view==='help'){helpPanel(host);return}
+  if(view==='stats'&&admin){adminStats(host);return}
   if(view==='stats'){host.append(el('div',{class:'metrics'},el('article',{},el('span',{class:'muted'},'Прошло по расписанию'),el('strong',{},lessons.filter(occurred).length)),el('article',{},el('span',{class:'muted'},'Предстоит'),el('strong',{},lessons.filter(l=>activeLesson(l)&&!occurred(l)).length)),...Object.entries(paymentStatuses).map(([key,label])=>el('article',{},el('span',{class:'muted'},label),el('strong',{},lessons.filter(l=>activeLesson(l)&&paymentOf(l)===key).length))),el('article',{},el('span',{class:'muted'},'Пробные'),el('strong',{},lessons.filter(l=>activeLesson(l)&&typeOf(l)==='trial').length))));return}
   if(view==='board'){board(host);return}
   const mount=el('div',{class:'calendar-host'+(canEdit()?' editable-grid':'')});host.append(mount)
