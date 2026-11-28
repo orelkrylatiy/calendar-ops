@@ -40,7 +40,9 @@ test('role isolation, invite lifecycle, conflicts, audit-safe cancellation and l
   assert.equal(lesson.data.lesson.payment_status,'unpaid')
   const lessonPath='lessons/'+lesson.data.lesson.id
   assert.equal((await request(lessonPath,'PATCH',{payment_status:'paid'},student.cookie)).status,403)
-  const paid=await request(lessonPath,'PATCH',{payment_status:'paid',receipt_received:1},tutor.cookie)
+  const mark=await request(lessonPath,'PATCH',{payment_status:'paid'},tutor.cookie)
+  assert.equal(mark.status,200)
+  const paid=await request(lessonPath,'PATCH',{receipt_received:1},tutor.cookie)
   assert.equal(paid.status,200)
   assert.equal(paid.data.lesson.payment_status,'paid')
   assert.equal(paid.data.lesson.receipt_received,1)

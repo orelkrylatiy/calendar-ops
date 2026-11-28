@@ -1,6 +1,8 @@
 // Amounts are integer kopecks (RUB); null means unknown, zero is a real free lesson.
 export function monthBounds(key){
+  if(typeof key!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(key))throw new RangeError('Invalid calendar month')
   const [year,month]=key.split('-').map(Number)
+  if(year<1000||year>9999)throw new RangeError('Invalid calendar year')
   return {start:new Date(year,month-1,1).getTime(),end:new Date(year,month,1).getTime()}
 }
 export function summarize(lessons,start,end,now=Date.now()){

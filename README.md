@@ -92,3 +92,5 @@ The admin dashboard reports registered students/tutors, active students, elapsed
 ## Data integrity and financial safeguards
 
 Lesson edits carry a revision in the browser; stale edits and stale deletes are rejected with HTTP 409. A paid lesson or lesson with receipt cannot be removed until an administrator has separately reconciled the payment and cleared the marks. Tutors may mark payment/receipt but cannot reverse an existing paid/receipt mark. Deleted lessons remain in SQLite audit/history, cannot be reactivated through normal edits, and do not reserve time. Legacy no-show rows do not reserve time either. Offline snapshots omit financial amounts. Existing `_cents` API fields represent kopecks, never foreign currency. Keep the SQLite database on persistent storage and back it up using SQLite's online backup facility or a stopped service (do not copy only the main file while WAL writes are active).
+
+Whole-ruble values are displayed without redundant decimal zeros; kopecks are preserved when present. Payment reversal is administrator-only, while a tutor can add a missing receipt to an already paid lesson.

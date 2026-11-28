@@ -31,9 +31,9 @@ const languageChecks=(selected=[])=>el('fieldset',{class:'payment-panel'},el('le
 const tutorLanguageOptions=id=>(account.role==='tutor'?(account.languages||[]):(users.find(u=>u.id===id)?.languages||[])).map(id=>[id,subjectLabel(id)])
 const paymentStatuses={unpaid:'Не оплачено',paid:'Оплачено'}
 const typeOf=l=>l.lesson_type==='trial'?'trial':'regular'
-const money=cents=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:2}).format(cents/100)
+const money=cents=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',minimumFractionDigits:0,maximumFractionDigits:2}).format(cents/100)
 const moneyInput=(name,value)=>{const node=el('input',{name,type:'number',min:'0',max:'1000000',step:'0.01',placeholder:'Не задано',value:value==null?'':String(value/100)});return node}
-const toCents=value=>value===''?null:Math.round(Number(value)*100)
+const toCents=value=>{if(value==='')return null;if(!/^\d+(?:\.\d{1,2})?$/.test(value))throw new Error('Сумма должна быть в рублях, не более двух знаков после запятой');const [rub,kopecks='']=value.split('.');const result=Number(rub)*100+Number(kopecks.padEnd(2,'0'));if(!Number.isSafeInteger(result)||result>100000000)throw new Error('Некорректная сумма');return result}
 const paymentOf=l=>l.payment_status==='paid'?'paid':'unpaid'
 const durationOf=l=>Math.round((Date.parse(l.end)-Date.parse(l.start))/60000)
 const canEdit=()=>!!account&&['admin','tutor'].includes(account.role)&&!offline&&!embed&&!shared
@@ -142,6 +142,7 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
     field('Статус занятия',select('status',Object.entries(statuses),lesson?statusOf(lesson):'tentative')),el('p',{class:'form-hint'},'Предварительное занятие резервирует время.'),
     el('fieldset',{class:'payment-panel'},el('legend',{},'Оплата'),account.role==='admin'?field('Стоимость занятия, ₽',moneyInput('price_cents',lesson?.price_cents)):null,account.role==='admin'?field('Выплата репетитору, ₽',moneyInput('payout_cents',lesson?.payout_cents)):null,field('Статус оплаты',select('payment_status',Object.entries(paymentStatuses),lesson?paymentOf(lesson):'unpaid')),el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'receipt_received',value:'1',...(lesson?.receipt_received===1?{checked:''}:{})}),'Чек получен'),el('p',{class:'form-hint'},'Ручная отметка, не банковское подтверждение.')),
     el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
+  if(account.role==='tutor'&&lesson){if(paymentOf(lesson)==='paid')form.elements.payment_status.querySelector('option[value=unpaid]').disabled=true;if(lesson.receipt_received===1)form.elements.receipt_received.disabled=true}
   const tutorField=form.elements.tutor_id, subjectField=form.elements.subject
   const syncLanguages=()=>{
     const current=subjectField.value||lesson?.subject||''
@@ -171,7 +172,8 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
     if(lesson&&data.receipt_received===(lesson.receipt_received??0))delete data.receipt_received
     await api('lessons'+(lesson?'/'+lesson.id:''),lesson?'PATCH':'POST',data);dialog.close();await refresh()
   }catch(error){form.querySelector('[role=alert]').textContent=error.message}finally{submit.disabled=false}})
-  if(lesson)form.append(button('Удалить занятие',async()=>{if(!window.confirm('Удалить занятие из расписания?'))return;try{await api('lessons/'+lesson.id,'DELETE',undefined,{'If-Match':String(lesson.revision)});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}}))
+  if(lesson)form.append(button('Обновить данные занятия',async()=>{dialog.close();await refresh()}))
+  if(lesson&&paymentOf(lesson)!=='paid'&&lesson.receipt_received!==1)form.append(button('Удалить занятие',async()=>{if(!window.confirm('Удалить занятие из расписания?'))return;try{await api('lessons/'+lesson.id,'DELETE',undefined,{'If-Match':String(lesson.revision)});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}}))
   dialog.append(form);openDialog(dialog)
 }
 const canAvailability=()=>account?.role==='tutor'&&!offline&&!embed
@@ -272,7 +274,7 @@ function board(host){
 function adminStats(host){
   const filters=el('div',{class:'stats-filters'},field('Месяц',input('stats_month','month',{value:statsMonth})),field('Репетитор',select('stats_tutor',[['','Все'],...tutorOptions()],statsTutor)),field('Язык',select('stats_subject',[['','Все'],...Object.entries(languages),['unspecified','Не указан']],statsSubject)),field('Ученик',select('stats_student',[['','Все'],...studentOptions()],statsStudent)))
   const change=(name,set)=>filters.querySelector('[name='+name+']').addEventListener('change',e=>{set(e.target.value);render()})
-  filters.append(button('Показать месяц',()=>{const v=filters.querySelector('[name=stats_month]').value;if(/^\d{4}-(0[1-9]|1[0-2])$/.test(v)){statsMonth=v;render()}else notice('Выберите месяц и год')}))
+  filters.append(button('Показать месяц',()=>{const v=filters.querySelector('[name=stats_month]').value;if(/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(v)){statsMonth=v;render()}else notice('Выберите месяц и год')}))
   change('stats_tutor',v=>statsTutor=v);change('stats_subject',v=>statsSubject=v);change('stats_student',v=>statsStudent=v)
   filters.append(button('Сбросить',()=>{statsMonth=localInput(new Date()).slice(0,7);statsTutor='';statsSubject='';statsStudent='';render()}))
   const now=Date.now(),bounds=monthBounds(statsMonth)

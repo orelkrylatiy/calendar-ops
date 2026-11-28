@@ -10,3 +10,5 @@ test('revenue, unpaid, margins, forecast and unknown prices are distinct',()=>{
   assert.equal(groupStats(items,b.start,b.end,now,l=>l.subject)[0].stats.count,4)
   assert.equal(summarize(items,now,b.end,now).priced,1)
 })
+
+test('month filters reject malformed periods',()=>{assert.throws(()=>monthBounds('2026-13'));assert.throws(()=>monthBounds(''));assert.throws(()=>monthBounds('0000-01'))})

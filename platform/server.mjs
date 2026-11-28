@@ -213,7 +213,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(previous&&previous.student_id!==student&&(previous.payment_status==='paid'||previous.receipt_received===1||payment==='paid'||receipt===1)) fail(409,'Сначала сбросьте оплату и отметку чека у прежнего ученика')
       const start=date(input.start), status=input.status ?? 'tentative'
       if(status==='cancelled'&&(!previous||previous.payment_status==='paid'||previous.receipt_received===1||payment==='paid'||receipt===1))fail(409,'Перед удалением администратор должен отдельно снять отметки оплаты и чека после урегулирования платежа')
-      if(account.role==='tutor'&&previous&&(previous.payment_status==='paid'||previous.receipt_received===1)&&(payment!==previous.payment_status||receipt!==previous.receipt_received))fail(403,'Снять отметку оплаты или чека может только администратор')
+      if(account.role==='tutor'&&previous&&((previous.payment_status==='paid'&&payment!=='paid')||(previous.receipt_received===1&&receipt!==1)))fail(403,'Снять отметку оплаты или чека может только администратор')
       const end=date(input.end ?? (!previous?new Date(Date.parse(start)+60*60000).toISOString():undefined))
       if(start>=end || Date.parse(end)-Date.parse(start)>86400000) fail(400,'Проверьте длительность')
       if(!['tentative','confirmed','cancelled'].includes(status)&&status!==previous?.status) fail(400,'Некорректный статус')
