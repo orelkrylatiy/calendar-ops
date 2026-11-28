@@ -278,6 +278,7 @@ function adminStats(host){
   const next30=new Date(now);next30.setDate(next30.getDate()+30)
   const forecast=summarize(relevant,now,next30.getTime(),now)
   const allStudents=users.filter(u=>u.role==='student'),allTutors=users.filter(u=>u.role==='tutor')
+  const school=summarize(lessons,bounds.start,bounds.end,now)
   const kpi=(label,value,hint)=>el('article',{class:'stats-kpi'},el('span',{class:'muted'},label),el('strong',{},value),el('small',{},hint))
   const metricMoney=(value,count)=>count?money(value):'—'
   host.append(el('div',{class:'stats-dashboard'},el('h2',{},'Обзор школы'),el('p',{class:'muted'},'Учёт по дате начала занятия · EUR · '+statsMonth),filters,
@@ -287,7 +288,7 @@ function adminStats(host){
     el('section',{class:'stats-section'},el('h3',{},'По предметам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.subject||'unspecified'),subjectLabel)),
     el('section',{class:'stats-section'},el('h3',{},'По репетиторам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.tutor_id),id=>users.find(u=>u.id===id)?.name||id)),
     el('section',{class:'stats-section'},el('h3',{},'По ученикам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.student_id),id=>users.find(u=>u.id===id)?.name||id)),
-    el('section',{class:'stats-section'},el('h3',{},'Участники без занятий за период'),el('p',{},'Ученики: '+allStudents.filter(u=>!current.studentIds.has(u.id)).length+' из '+allStudents.length+' (с учётом фильтров)'),el('p',{},'Репетиторы: '+allTutors.filter(u=>!current.tutorIds.has(u.id)).length+' из '+allTutors.length+' (с учётом фильтров)'))))
+    el('section',{class:'stats-section'},el('h3',{},'Участники без занятий за период'),el('p',{},'Ученики: '+allStudents.filter(u=>!school.studentIds.has(u.id)).length+' из '+allStudents.length+' (вся школа)'),el('p',{},'Репетиторы: '+allTutors.filter(u=>!school.tutorIds.has(u.id)).length+' из '+allTutors.length+' (вся школа)'))))
 }
 function statsTable(rows,label){
   const moneyCell=(v,n)=>n?money(v):'—'
@@ -296,7 +297,7 @@ function statsTable(rows,label){
 function monthlyChart(lessons,month,now){
   const [year,m]=month.split('-').map(Number),months=Array.from({length:6},(_,i)=>{const d=new Date(year,m-1-5+i,1),key=localInput(d).slice(0,7),b=monthBounds(key);return {key,stats:summarize(lessons,b.start,b.end,now)}})
   const max=Math.max(1,...months.map(({stats:s})=>Math.max(s.paid,s.revenue)))
-  return el('div',{class:'stats-chart'},months.map(({key,stats:s})=>el('div',{class:'stats-chart-row'},el('span',{},key),el('div',{class:'stats-bars'},el('div',{class:'stats-bar plan',style:'width:'+s.revenue/max*100+'%','aria-label':'План '+money(s.revenue)}),el('div',{class:'stats-bar paid',style:'width:'+s.paid/max*100+'%','aria-label':'Оплачено '+money(s.paid)})),el('small',{},s.priced?money(s.paid)+' / '+money(s.revenue):'Нет тарифов'))),el('p',{class:'muted'},'Синий — план; зелёный — оплачено. Суммы по дате урока.'))
+  return el('div',{class:'stats-chart'},months.map(({key,stats:s})=>el('div',{class:'stats-chart-row'},el('span',{},key),el('div',{class:'stats-bars'},el('div',{class:'stats-bar plan',style:'width:'+s.revenue/max*100+'%','aria-label':'План '+money(s.revenue)}),el('div',{class:'stats-bar paid',style:'width:'+s.paid/max*100+'%','aria-label':'Оплачено '+money(s.paid)})),el('small',{},s.priced?(s.paidKnown?money(s.paid):'—')+' / '+money(s.revenue):'Нет тарифов'))),el('p',{class:'muted'},'Синий — план; зелёный — оплачено. Суммы по дате урока.'))
 }
 function render(){
   dispose();root.replaceChildren()
