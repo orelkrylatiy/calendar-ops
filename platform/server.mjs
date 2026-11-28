@@ -14,7 +14,7 @@ const subjects = ['unspecified','slovak','italian','german','english','spanish']
 const languages = [...subjects.filter(x=>x!=='unspecified'),'slavic']
 const labels={slovak:'Словацкий язык',slavic:'Славянские языки',italian:'Итальянский язык',german:'Немецкий язык',english:'Английский язык',spanish:'Испанский язык'}
 const tutorLanguages=value=>{if(!Array.isArray(value)||!value.length||value.some(x=>!languages.includes(x)))fail(400,'Выберите языки репетитора');return [...new Set(value)]}
-const amount=value=>{if(value===null)return null;if(!Number.isSafeInteger(value)||value<0||value>100000000)fail(400,'Некорректная сумма в центах');return value}
+const amount=value=>{if(value===null)return null;if(!Number.isSafeInteger(value)||value<0||value>100000000)fail(400,'Некорректная сумма в копейках');return value}
 const financialKeys=['price_cents','payout_cents']
 const lessonView=(lesson,account)=>{if(account.role==='admin')return lesson;const copy={...lesson};for(const key of financialKeys)delete copy[key];return copy}
 const description=value=>{if(typeof value!=='string'||value.trim().length>2000)fail(400,'Описание: до 2000 символов');return value.trim()}

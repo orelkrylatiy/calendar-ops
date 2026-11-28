@@ -1,4 +1,4 @@
-// Amounts are integer cents; null means unknown, zero is a real free lesson.
+// Amounts are integer kopecks (RUB); null means unknown, zero is a real free lesson.
 export function monthBounds(key){
   const [year,month]=key.split('-').map(Number)
   return {start:new Date(year,month-1,1).getTime(),end:new Date(year,month,1).getTime()}

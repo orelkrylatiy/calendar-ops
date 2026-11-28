@@ -31,7 +31,7 @@ const languageChecks=(selected=[])=>el('fieldset',{class:'payment-panel'},el('le
 const tutorLanguageOptions=id=>(account.role==='tutor'?(account.languages||[]):(users.find(u=>u.id===id)?.languages||[])).map(id=>[id,subjectLabel(id)])
 const paymentStatuses={unpaid:'Не оплачено',paid:'Оплачено'}
 const typeOf=l=>l.lesson_type==='trial'?'trial':'regular'
-const money=cents=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'EUR',maximumFractionDigits:2}).format(cents/100)
+const money=cents=>new Intl.NumberFormat('ru-RU',{style:'currency',currency:'RUB',maximumFractionDigits:2}).format(cents/100)
 const moneyInput=(name,value)=>{const node=el('input',{name,type:'number',min:'0',max:'1000000',step:'0.01',placeholder:'Не задано',value:value==null?'':String(value/100)});return node}
 const toCents=value=>value===''?null:Math.round(Number(value)*100)
 const paymentOf=l=>l.payment_status==='paid'?'paid':'unpaid'
@@ -139,7 +139,7 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
     el('div',{class:'date-fields'},field('Начало (24 ч)',input('start','text',{value:localInput(start).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'09:00',maxlength:'5'})),field('Конец (24 ч)',input('end','text',{value:localInput(end).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'10:00',maxlength:'5'}))),
     el('p',{class:'form-hint'},'Если конец раньше начала, занятие заканчивается на следующий день.'),
     field('Статус занятия',select('status',Object.entries(statuses),lesson?statusOf(lesson):'tentative')),el('p',{class:'form-hint'},'Предварительное занятие резервирует время.'),
-    el('fieldset',{class:'payment-panel'},el('legend',{},'Оплата'),account.role==='admin'?field('Стоимость занятия, EUR',moneyInput('price_cents',lesson?.price_cents)):null,account.role==='admin'?field('Выплата репетитору, EUR',moneyInput('payout_cents',lesson?.payout_cents)):null,field('Статус оплаты',select('payment_status',Object.entries(paymentStatuses),lesson?paymentOf(lesson):'unpaid')),el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'receipt_received',value:'1',...(lesson?.receipt_received===1?{checked:''}:{})}),'Чек получен'),el('p',{class:'form-hint'},'Ручная отметка, не банковское подтверждение.')),
+    el('fieldset',{class:'payment-panel'},el('legend',{},'Оплата'),account.role==='admin'?field('Стоимость занятия, ₽',moneyInput('price_cents',lesson?.price_cents)):null,account.role==='admin'?field('Выплата репетитору, ₽',moneyInput('payout_cents',lesson?.payout_cents)):null,field('Статус оплаты',select('payment_status',Object.entries(paymentStatuses),lesson?paymentOf(lesson):'unpaid')),el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'receipt_received',value:'1',...(lesson?.receipt_received===1?{checked:''}:{})}),'Чек получен'),el('p',{class:'form-hint'},'Ручная отметка, не банковское подтверждение.')),
     el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
   const tutorField=form.elements.tutor_id, subjectField=form.elements.subject
   const syncLanguages=()=>{
@@ -225,7 +225,7 @@ function studentProfile(student){
   dialog.append(form);openDialog(dialog)
 }
 function editTutor(tutor){
-  const dialog=el('dialog',{class:'dialog'}),form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},tutor.name),button('×',()=>dialog.close(),'icon')),languageChecks(tutor.languages),field('Стоимость занятия по умолчанию, EUR',moneyInput('default_price_cents',tutor.default_price_cents)),field('Выплата за занятие по умолчанию, EUR',moneyInput('default_payout_cents',tutor.default_payout_cents)),el('p',{class:'form-hint'},'Тарифы применяются к новым занятиям; старые суммы не меняются.'),el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
+  const dialog=el('dialog',{class:'dialog'}),form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},tutor.name),button('×',()=>dialog.close(),'icon')),languageChecks(tutor.languages),field('Стоимость занятия по умолчанию, ₽',moneyInput('default_price_cents',tutor.default_price_cents)),field('Выплата за занятие по умолчанию, ₽',moneyInput('default_payout_cents',tutor.default_payout_cents)),el('p',{class:'form-hint'},'Тарифы применяются к новым занятиям; старые суммы не меняются.'),el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
   form.addEventListener('submit',async e=>{e.preventDefault();try{await api('tutors/'+tutor.id,'PATCH',{languages:new FormData(form).getAll('languages'),default_price_cents:toCents(form.elements.default_price_cents.value),default_payout_cents:toCents(form.elements.default_payout_cents.value)});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}})
   dialog.append(form);openDialog(dialog)
 }
@@ -281,7 +281,7 @@ function adminStats(host){
   const school=summarize(lessons,bounds.start,bounds.end,now)
   const kpi=(label,value,hint)=>el('article',{class:'stats-kpi'},el('span',{class:'muted'},label),el('strong',{},value),el('small',{},hint))
   const metricMoney=(value,count)=>count?money(value):'—'
-  host.append(el('div',{class:'stats-dashboard'},el('h2',{},'Обзор школы'),el('p',{class:'muted'},'Учёт по дате начала занятия · EUR · '+statsMonth),filters,
+  host.append(el('div',{class:'stats-dashboard'},el('h2',{},'Обзор школы'),el('p',{class:'muted'},'Учёт по дате начала занятия · RUB (₽) · '+statsMonth),filters,
     el('section',{class:'stats-kpis'},kpi('Всего учеников',allStudents.length,'Вся школа, вне фильтров'),kpi('Всего репетиторов',allTutors.length,'Вся школа, вне фильтров'),kpi('Учеников за период',current.students,'С занятиями по фильтрам'),kpi('Занятий',current.count,current.elapsed+' прошло · '+current.upcoming+' предстоит'),kpi('Часы занятий',current.hours.toFixed(1),'По длительности записей'),kpi('Оплаченная выручка',metricMoney(current.paid,current.paidKnown),current.paidCount+' оплачено; по дате урока'),kpi('Не оплачено за прошедшие',metricMoney(current.debt,current.debtKnown),current.debtCount+' записей без оплаты'),kpi('Плановая выручка',metricMoney(current.revenue,current.priced),'Все активные записи месяца'),kpi('Плановые выплаты',metricMoney(current.payout,current.payoutKnown),'Расчётные, не фактические'),kpi('Валовая маржа плана',metricMoney(current.margin,current.bothKnown),'Только записи с обеими суммами'),kpi('Прогноз на 30 дней',metricMoney(forecast.revenue,forecast.priced),forecast.count+' записей · включая предварительные'),kpi('К получению за 30 дней',metricMoney(forecast.unpaid,forecast.unpaidKnown),'Из будущих неоплаченных записей')),
     el('p',{class:'stats-note'},'Стоимость заполнена для '+current.priced+' из '+current.count+' занятий; выплаты — '+current.payoutKnown+' из '+current.count+'. Прогноз включает только записанные занятия; неизвестные суммы не считаются нулём. Маржа не учитывает налоги и другие расходы. Оплата отмечается вручную.'),
     el('section',{class:'stats-section'},el('h3',{},'Динамика по месяцам'),monthlyChart(relevant,statsMonth,now)),
