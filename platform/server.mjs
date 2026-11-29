@@ -228,7 +228,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(!['regular','trial'].includes(type)) fail(400,'Некорректный тип занятия')
       if(!['paid','unpaid'].includes(payment)||![0,1].includes(receipt)) fail(400,'Некорректная отметка оплаты')
       if(previous&&previous.student_id!==student&&(previous.payment_status==='paid'||previous.receipt_received===1||payment==='paid'||receipt===1)) fail(409,'Сначала сбросьте оплату и отметку чека у прежнего ученика')
-      const start=date(input.start), status=input.status ?? 'tentative'
+      const start=date(input.start), status=input.status ?? 'confirmed'
       if(status==='cancelled'&&(!previous||previous.payment_status==='paid'||previous.receipt_received===1||payment==='paid'||receipt===1))fail(409,'Перед удалением администратор должен отдельно снять отметки оплаты и чека после урегулирования платежа')
       if(account.role==='tutor'&&previous&&((previous.payment_status==='paid'&&payment!=='paid')||(previous.receipt_received===1&&receipt!==1)))fail(403,'Снять отметку оплаты или чека может только администратор')
       const end=date(input.end ?? (!previous?new Date(Date.parse(start)+60*60000).toISOString():undefined))
