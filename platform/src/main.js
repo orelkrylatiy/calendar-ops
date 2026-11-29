@@ -24,7 +24,7 @@ const statusOf=l=>l.status==='tentative'?'tentative':'confirmed'
 const activeLesson=l=>!['cancelled','no_show'].includes(l.status)
 const occurred=l=>activeLesson(l)&&Date.parse(l.end)<=Date.now()
 const lessonTypes={regular:'Обычное',trial:'Пробное'}
-const subjects={unspecified:'Не указан',slovak:'Словацкий язык',italian:'Итальянский язык',german:'Немецкий язык',english:'Английский язык',spanish:'Испанский язык',slavic:'Славянские языки'}
+const subjects={unspecified:'Не указан',slovak:'Словацкий язык',italian:'Итальянский язык',german:'Немецкий язык',english:'Английский язык',spanish:'Испанский язык'}
 const languages={...Object.fromEntries(Object.entries(subjects).filter(([id])=>id!=='unspecified')),slavic:'Славянские языки'}
 const subjectLabel=value=>languages[value]||subjects.unspecified
 const languageChecks=(selected=[])=>el('fieldset',{class:'payment-panel'},el('legend',{},'Языки репетитора'),Object.entries(languages).map(([id,label])=>el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'languages',value:id,...(selected.includes(id)?{checked:''}:{})}),label)))
@@ -147,10 +147,10 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
   const syncLanguages=()=>{
     const student=users.find(u=>u.id===form.elements.student_id.value),assigned=student?.subject,known=assigned&&assigned!=='unspecified'
     const sameStudent=lesson&&lesson.student_id===form.elements.student_id.value
-    const current=account.role==='tutor'&&known&&!sameStudent?assigned:subjectField.value|| (sameStudent?lesson.subject:assigned)||''
+    const current=account.role==='tutor'&&known?(sameStudent?lesson.subject:assigned):subjectField.value|| (sameStudent?lesson.subject:assigned)||''
     let opts=tutorLanguageOptions(tutorField?.value||account.id)
-    if(account.role==='tutor'&&known&&!sameStudent)opts=opts.filter(([id])=>id===assigned)
-    if(lesson&&lesson.tutor_id===(tutorField?.value||account.id)&&!opts.some(([id])=>id===lesson.subject))opts.unshift([lesson.subject,subjectLabel(lesson.subject)+' (история)'])
+    if(account.role==='tutor'&&known)opts=opts.filter(([id])=>id===(sameStudent?lesson.subject:assigned))
+    if(sameStudent&&lesson.tutor_id===(tutorField?.value||account.id)&&!opts.some(([id])=>id===lesson.subject))opts.unshift([lesson.subject,subjectLabel(lesson.subject)+' (история)'])
     subjectField.replaceChildren(...opts.map(([id,label])=>el('option',{value:id},label)))
     subjectField.value=opts.some(([id])=>id===current)?current:opts[0]?.[0]||''
     subjectField.setCustomValidity(opts.length?'':'Предмет ученика не назначен репетитору. Обратитесь к администратору.')
@@ -327,8 +327,8 @@ function adminStats(host){
     el('p',{class:'stats-note'},'Стоимость заполнена для '+current.priced+' из '+current.count+' занятий; выплаты — '+current.payoutKnown+' из '+current.count+'. Прогноз включает только записанные занятия; неизвестные суммы не считаются нулём. Маржа не учитывает налоги и другие расходы. Оплата отмечается вручную.'),
     el('section',{class:'stats-section'},el('h3',{},'Динамика по месяцам'),monthlyChart(relevant,statsMonth,now)),
     el('section',{class:'stats-section'},el('h3',{},'По предметам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.subject||'unspecified'),subjectLabel)),
-    el('section',{class:'stats-section'},el('h3',{},'По репетиторам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.tutor_id),id=>users.find(u=>u.id===id)?.name||id)),
-    el('section',{class:'stats-section'},el('h3',{},'По ученикам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.student_id),id=>users.find(u=>u.id===id)?.name||id)),
+    el('section',{class:'stats-section'},el('h3',{},'По репетиторам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.tutor_id),id=>users.find(u=>u.id===id)?.name||lessons.find(l=>l.tutor_id===id)?.tutor_name||id)),
+    el('section',{class:'stats-section'},el('h3',{},'По ученикам'),statsTable(groupStats(relevant,bounds.start,bounds.end,now,l=>l.student_id),id=>users.find(u=>u.id===id)?.name||lessons.find(l=>l.student_id===id)?.student_name||id)),
     el('section',{class:'stats-section'},el('h3',{},'Участники без занятий за период'),el('p',{},'Ученики: '+allStudents.filter(u=>!school.studentIds.has(u.id)).length+' из '+allStudents.length+' (вся школа)'),el('p',{},'Репетиторы: '+allTutors.filter(u=>!school.tutorIds.has(u.id)).length+' из '+allTutors.length+' (вся школа)'))))
 }
 function statsTable(rows,label){
@@ -358,7 +358,7 @@ function render(){
     const payment=select('payment_filter',[['','Вся оплата'],...Object.entries(paymentStatuses)],selectedPayment);payment.addEventListener('change',()=>{selectedPayment=payment.value;render()});if(!shared)filters.append(field('Оплата',payment))
     if(selectedTutor||selectedStudent||selectedStatus||selectedPayment||selectedType)filters.append(button('Сбросить',()=>{selectedTutor='';selectedStudent='';selectedStatus='';selectedPayment='';selectedType='';render()},'secondary'))
     const controlsBar=el('div',{class:'calendar-tools'},button(filtersOpen?'Скрыть фильтры':'Фильтры',()=>{filtersOpen=!filtersOpen;render()},'secondary'),!shared&&!embed&&canAvailability()?button(availabilityMode?'Закончить выбор':'Указать свободное время',()=>{availabilityMode=!availabilityMode;availabilityOpen=availabilityMode;view='calendar';render()},availabilityMode?'primary':'secondary'):null,admin&&selectedTutor?button(availabilityOpen?'Скрыть свободное время':'Свободное время',()=>{availabilityOpen=!availabilityOpen;render()},'secondary'):null)
-    if(view==='calendar')controlsBar.append(button('Сегодня',()=>{controls?.setDate(Temporal.Now.plainDateISO());selectedDate=Temporal.Now.plainDateISO()}))
+    if(view==='calendar')controlsBar.append(button('Сегодня',()=>{const today=Temporal.Now.plainDateISO();controls?.setDate(today);selectedDate=today}))
     host.append(controlsBar);if(filtersOpen||view==='board')host.append(filters);else if(admin){const quick=select('quick_tutor',[['','Все репетиторы'],...tutorOptions()],selectedTutor);quick.setAttribute('aria-label','Репетитор');quick.addEventListener('change',()=>{selectedTutor=quick.value;render()});controlsBar.prepend(quick)}
     if(!shared&&(filtersOpen||view==='board'))host.append(el('div',{class:'calendar-legend'},...Object.keys(statuses).map(statusBadge),el('span',{class:'type-badge type-trial'},'Пробное'),el('span',{class:'payment-badge payment-paid'},'✓ Оплачено'),el('span',{class:'payment-badge payment-unpaid'},'○ Не оплачено')))
   }

@@ -209,6 +209,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const studentSubject=get('SELECT subject FROM users WHERE id=?',student)?.subject
       const changedStudent=!!previous&&student!==previous.student_id
       const derive=account.role==='tutor'&&(!previous||changedStudent)&&studentSubject&&studentSubject!=='unspecified'
+      if(account.role==='tutor'&&previous&&!changedStudent&&studentSubject&&studentSubject!=='unspecified'&&data.subject!==undefined&&data.subject!==previous.lesson_subject)fail(400,'Предмет занятия уже зафиксирован')
       if(derive&&data.subject!==undefined&&data.subject!==studentSubject)fail(400,'Предмет определяется карточкой ученика')
       const lessonSubject=derive?studentSubject:(data.subject??(!changedStudent?previous?.lesson_subject:undefined)??(studentSubject==='unspecified'?undefined:studentSubject))
       if(!previous||changedStudent||data.subject!==undefined||tutor!==previous.tutor_id){
@@ -447,6 +448,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     }
     if(method==='POST'&&path==='/api/v1/lessons'){
       const data=await body(req)
+      if(data.repeats!==undefined&&!Array.isArray(data.repeats))fail(400,'Некорректное повторение')
       if(!data.repeats?.length)return json(res,201,{lesson:saveLesson(account,data)})
       const rows=occurrences(data),series=randomUUID()
       const saved=tx(()=>rows.map((row,i)=>saveLesson(account,{...data,...row,...(i?{payment_status:'unpaid',receipt_received:0}:{})},undefined,series)))
