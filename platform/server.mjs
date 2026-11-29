@@ -365,9 +365,18 @@ export function createApp({
     }
   }
   async function pushGoogleEvent(userId, link, event) {
-    const result = await googleRequest(userId, '/calendars/' + encodeURIComponent(link.google_calendar_id) + '/events', {
-      method: 'POST', body: JSON.stringify(googleEventBody(event))
-    })
+    const calendarPath = '/calendars/' + encodeURIComponent(link.google_calendar_id) + '/events'
+    const googleId = createHash('sha256').update('calendar-ops:' + event.id).digest('hex')
+    let result
+    try {
+      result = await googleRequest(userId, calendarPath, {
+        method: 'POST', body: JSON.stringify({ ...googleEventBody(event), id: googleId })
+      })
+    } catch (error) {
+      // A retry after a network timeout may find that Google already created this deterministic ID.
+      if (error.status !== 409) throw error
+      result = await googleRequest(userId, calendarPath + '/' + encodeURIComponent(googleId))
+    }
     run("UPDATE events SET google_event_id=?,google_etag=?,google_updated_at=?,google_synced_at=?,source='google' WHERE id=? AND user_id=?",
       result.id, result.etag || null, result.updated || now(), now(), event.id, userId)
   }
