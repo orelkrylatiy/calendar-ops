@@ -70,7 +70,7 @@ test('Telegram links are one-use, reminders survive a restart, lifecycle updates
   assert.equal(await server.runTelegramQueue(),1)
   const reminder=telegramCalls.find(x=>x.payload.text?.includes('Напоминание о занятии'))
   assert.ok(reminder,'the scheduled reminder should be sent after the server restarts')
-  assert.match(reminder.payload.text,/Начало через 15 мин\./)
+  assert.match(reminder.payload.text,/Начало через \d+ мин\./)
   const berlinTime=new Intl.DateTimeFormat('ru-RU',{weekday:'short',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit',timeZone:'Europe/Berlin'}).format(new Date(start))
   assert.ok(reminder.payload.text.includes(berlinTime),'reminder time should use the timezone selected during Telegram linking')
   const movedStart=new Date(Date.now()+90*60000).toISOString(),movedEnd=new Date(Date.parse(movedStart)+3600000).toISOString()

@@ -185,6 +185,7 @@ describe('Calendar Ops workspace',()=>{
     cy.document().then(doc=>expect(doc.documentElement.scrollWidth).to.be.lte(391))
     cy.screenshot('student-mobile')
     cy.get('.workspace').click()
+    cy.get('dialog .telegram-settings').should('contain','Telegram-бот пока не настроен')
     cy.get('dialog input[name=name]').clear().type('Ученик обновлён')
     cy.get('dialog select[name=editor]').select('compact')
     cy.contains('dialog button','Сохранить').click()
