@@ -1,37 +1,37 @@
-# Calendar Ops architecture
+# Calendar Ops — personal calendar
 
-## Decisions
+Calendar Ops is a single-owner personal calendar. The Schedule-X fork remains the calendar rendering engine; the product in \`platform/\` is deliberately independent of the upstream library packages.
 
-Keep the Schedule-X fork intact as the calendar engine. Add an independent product directory rather than changing published package names or the upstream docs. Node.js is already the library toolchain and is consistent with the TutorFlow direction. Use SQLite for the single-instance MVP to avoid requiring PostgreSQL or Redis to run; plan a PostgreSQL-backed service before multi-school or multi-instance deployment.
+## Product scope
 
-The visual direction is monochrome, restrained geometry, ample whitespace, compact navigation, and responsive calendar/day layout. The board is date-grouped cards. This is a coded interpretation, not a pixel reproduction of a brand reference.
+- One private account owns multiple named, coloured calendars.
+- Events support timed and all-day dates, descriptions, locations, colours, and finite daily/weekly/monthly repeats.
+- Day, week, month, and list views are available.
+- Calendar visibility is selected locally; calendars are private by default.
+- Public share pages are read-only, token-protected, and can include a selected set of calendars. A share can expose event details or only busy blocks, and can be revoked.
+- Google Calendar uses OAuth 2.0 authorization-code flow with PKCE. The owner selects external calendars and maps each to a local calendar. Sync imports remote changes and pushes local changes. Events are reconciled by modification timestamps; an ETag precondition prevents blind overwrites.
+- The service worker caches only the application shell and static assets. IndexedDB stores an owner-scoped snapshot and an idempotent mutation outbox. Event creation, editing, and deletion can be queued offline. The server checks event revisions; conflicting edits are surfaced for explicit resolution.
 
-## Security boundary
+## Data and migration
 
-The server is the authority for identity, invite roles and lesson writes. Students and tutors can only query lessons in which they participate; administrators manage all lessons and can assign students to tutors. Tutors can create or change only their own lessons with assigned students; assigning a student through an admin-created lesson is automatic. Tentative lessons reserve both participants’ time; cancelled lessons release it. Existing scheduled lessons migrate to confirmed, keeping IDs and audit history. Assignment removal is not yet exposed. One-time invite redemption and conflict detection run in SQLite write transactions. Audit changes are persisted, not yet exposed in UI. Sessions are stored as hashes and expire in 24 hours. No hardcoded production credentials. Login throttling is per process/IP, suitable only for local MVP; add trusted proxy rate limits and production security review before public launch.
+SQLite is the single-instance persistence layer. Sessions are stored as SHA-256 hashes and expire after 30 days. Passwords use scrypt. Calendar-share tokens and OAuth state are stored as hashes. Google OAuth tokens are encrypted with AES-256-GCM using \`GOOGLE_TOKEN_ENCRYPTION_KEY\`.
 
-Offline mode is read-only. Opt-in stores personal schedule data in browser localStorage, which is not encrypted against local users or same-origin scripts. Service worker caches only static resources. Logout clears snapshots; offline logout cannot revoke a remote session until online, so on shared devices offline caching must remain disabled. An offline snapshot may outlive access revocation until reconnect. No offline edits or automatic write replay.
+The old tutor/student/lesson tables are not part of the new API or interface. Existing non-cancelled lessons are copied once into an ordinary \`Импортированные события\` calendar owned by the existing administrator account. The import omits tutor/student identities and financial metadata. Legacy tables are retained in SQLite for rollback/audit; no old records are deleted.
 
-## Next milestones
+## Deployment
 
-1. Extend browser E2E to offline, DST, access revocation, and failure scenarios (basic desktop/mobile and invitation smoke test included). Production deployment, monitoring, rate limits, secure recovery.
-2. PostgreSQL + organizations/memberships, tenant isolation, tutor-level permissions, recurrence and availability; preserve the versioned API.
-3. Signed, short-lived, audience-bound embed sessions, origin allowlist and explicit frame policy; integration contract and webhooks.
-4. Offline edits only after versioning, idempotency, conflict-resolution and safe account switching are implemented.
+- Node.js 22.13 or newer is required for \`node:sqlite\`.
+- Set \`CALENDAR_ADMIN_USER\` and \`CALENDAR_ADMIN_PASSWORD\` for the first start.
+- Use HTTPS in production and set \`CALENDAR_ORIGIN\` to the exact public origin.
+- Google sync is optional. Configure a Google OAuth Web client, add \`/api/google/callback\` as an authorized redirect URI, and set the three \`GOOGLE_*\` secrets in the environment. The token encryption key must remain stable; changing it requires reconnecting Google.
+- Put the SQLite database on persistent storage and back it up regularly. This MVP is a single-process, single-instance deployment; do not share the SQLite file across multiple app instances.
 
-## Payments, lesson types and availability
+## Privacy and limitations
 
-Payment and receipt flags are manual and independent of lesson status; no real payment or document verification. Audit records include changes. Existing lessons migrate to regular/unpaid; review historical payments. Trial lessons use a violet background; both types default to 60 minutes. Availability is date-specific and tutor-owned. Admins can read all slots and derived free segments; students cannot access availability. Subtract non-cancelled bookings using UTC half-open intervals. Admin scheduling outside availability is allowed; double-booking remains forbidden. Weekly recurrence and offline availability editing are not implemented.
-
-## Calendar workspace update
-
-Account registration permits six-character passwords even with secure cookies (longer passwords remain recommended). New one-time invitations and claim codes are six case-sensitive URL-safe characters; existing unexpired long codes remain accepted. Reusable schedule links and sessions retain long tokens. Only admins can create or assign students; tutors cannot claim unassigned students or access the unassigned roster. Admins edit student descriptions and subjects. Existing subjects migrate to unspecified; the current subject is displayed on lessons. The first future availability interval is required in the tutor UI, with later edits available. Calendar zoom is stored per browser and UTC offsets are calculated from each date. Payment and lesson type are independent; public schedule links continue to omit payment data. Production rate limiting and stronger credentials remain recommended.
-
-## Workspace permissions and lesson subjects
-
-Tutor languages are explicitly set by an admin on an invitation or existing tutor profile. The server validates the subject against the selected tutor for new lessons or changes of tutor/subject. Existing lessons can be edited without revalidating an unchanged subject, to preserve history after language changes. Student descriptions are returned only to administrators and assigned tutors, not to student or public schedule responses. A lesson's language is independent from the student's current subject. Existing tutors have an empty language list until configured. Only tentative and confirmed are shown; historical completed entries display as confirmed, cancelled/no-show entries are excluded from UI and counts, and deletion is audit-preserving cancellation. Elapsed lessons are an inference from end time, not evidence of attendance.
-
-
-## Notifications and Telegram
-
-The browser bundles Toastify.js 1.12.0 locally under `src/vendor/` (MIT license); toast messages use escaped text, a top-right position and the existing app theme. The server persists Telegram links, one-use hashed deep-link tokens, received update IDs and an outbox in SQLite. The webhook checks `X-Telegram-Bot-Api-Secret-Token`, rejects non-private link attempts, and deduplicates Telegram update IDs. Event lifecycle notifications are queued inside the same transaction as the lesson change. Reminder rows are scheduled from each lesson's `reminder_minutes`, carry a signature of the event's time/participants/status, and are cancelled or replaced when that signature changes. A single-process worker claims due rows with a lease, retries transient Bot API failures, and drops stale reminders. `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_SECRET`, and an HTTPS webhook URL are deployment-only configuration.
+- Public links are bearer credentials: anyone with the URL can view the selected calendars until expiry or revocation. Keep links private.
+- Busy-only links do not return event titles, descriptions, or locations.
+- Offline snapshots live in the browser's IndexedDB and are not encrypted against other users of the same device or same-origin scripts. Avoid offline mode on shared devices. Clearing local data does not delete server records.
+- Offline event changes are revision-checked on reconnect. A conflict requires choosing the local or server version.
+- Google sync covers events from 180 days in the past through 730 days in the future. Recurring Google events are imported as individual occurrences in that window. Local repeat creation creates separate events.
+- Google sync is initiated manually; no background server worker or push notifications are required.
+- The current deployment model has one configured owner account. Public viewers do not need accounts and cannot edit shared calendars.
