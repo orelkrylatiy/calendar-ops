@@ -107,6 +107,7 @@ test('Google OAuth connects and selected calendars import and export events', as
   }, cookie)
   assert.equal(localEvent.response.status, 201)
   const secondSync = await request('/api/v1/google/sync', 'POST', {}, cookie)
+  assert.equal(secondSync.response.status, 200, JSON.stringify(secondSync.data))
   assert.equal(secondSync.data.results[0].pushed, 1)
   const insertCall = calls.find(call => call.method === 'POST' && call.url.includes('/events'))
   assert.ok(insertCall)
