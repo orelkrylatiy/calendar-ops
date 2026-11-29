@@ -630,8 +630,7 @@ function renderCalendarPage(host) {
   const toolbar = el('div', { class: 'calendar-toolbar' },
     el('div', { class: 'search-wrap' }, el('span', {}, '⌕'), el('input', { type: 'search', placeholder: 'Поиск событий', value: searchTerm, oninput: event => { searchTerm = event.target.value; const position = event.target.selectionStart; renderCalendarOnly(); const next = document.querySelector('.search-wrap input'); next?.focus(); if (next && position !== null) next.setSelectionRange(position, position) } })),
     field('Вид', select('view', [['day', 'День'], ['week', 'Неделя'], ['month', 'Месяц'], ['list', 'Список']], calendarView)),
-    button('Сегодня', () => { selectedDate = Temporal.Now.plainDateISO(timeZone()); controls?.setDate(selectedDate) }),
-    editable() ? button('+ Событие', () => createEventDialog(), 'primary') : null)
+    button('Сегодня', () => { selectedDate = Temporal.Now.plainDateISO(timeZone()); controls?.setDate(selectedDate) }))
   toolbar.querySelector('select[name=view]').addEventListener('change', event => { calendarView = event.target.value; renderCalendarOnly() })
   host.append(toolbar)
   if (calendars.length) {
