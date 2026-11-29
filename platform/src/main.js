@@ -751,7 +751,7 @@ function render() {
       account = null; calendars = []; events = []; loginPage()
     }, 'nav full-button'))
   const status = el('div', { class: 'status-strip ' + (offline ? 'offline' : '') },
-    el('span', { class: 'status-light' }), offline ? 'Офлайн · изменения сохраняются локально' : 'Синхронизировано',
+    el('span', { class: 'status-light' }), offline ? 'Офлайн · изменения сохраняются локально' : pendingCount ? 'Ожидает синхронизации' : 'Синхронизировано',
     pendingCount ? el('span', { class: 'pending-count' }, pendingCount + ' в очереди') : null)
   const header = el('header', { class: 'topbar' },
     el('div', {}, el('p', { class: 'eyebrow' }, offline ? 'OFFLINE FIRST' : 'PERSONAL CALENDAR'), el('h1', {}, currentPage === 'settings' ? 'Настройки' : 'Мой календарь')),
