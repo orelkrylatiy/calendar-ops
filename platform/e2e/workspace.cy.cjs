@@ -9,9 +9,9 @@ describe('Calendar Ops personal calendar', () => {
     cy.get('.sx__calendar-wrapper').should('exist')
 
     cy.contains('button', '+ Новый календарь').click()
-    cy.get('dialog input[name=name]').type('Работа')
+    cy.get('dialog input[name=name]').type('Работа — проекты')
     cy.contains('dialog button', 'Сохранить').click()
-    cy.contains('.calendar-toggle', 'Работа').should('be.visible')
+    cy.contains('.calendar-toggle', 'Работа — проекты').should('be.visible')
     cy.contains('.calendar-toggle', 'Работа').find('input').check()
     cy.contains('.calendar-toggle', 'Личный').find('input').uncheck()
 
