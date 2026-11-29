@@ -12,6 +12,8 @@ describe('Calendar Ops personal calendar', () => {
     cy.get('dialog input[name=name]').type('Работа')
     cy.contains('dialog button', 'Сохранить').click()
     cy.contains('.calendar-toggle', 'Работа').should('be.visible')
+    cy.contains('.calendar-toggle', 'Работа').find('input').check()
+    cy.contains('.calendar-toggle', 'Личный').find('input').uncheck()
 
     cy.contains('button', '+ Событие').click()
     cy.get('dialog input[name=title]').type('Встреча с командой')
