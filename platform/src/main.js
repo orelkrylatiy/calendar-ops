@@ -515,9 +515,9 @@ function settingsPage(host) {
     catch (error) { profile.querySelector('[role=alert]').textContent = error.message }
   })
   host.append(profile)
-  const shares = el('div', { class: 'settings-card' })
-  sharePanel(shares)
-  host.append(shares)
+  const sharesCard = el('div', { class: 'settings-card' })
+  sharePanel(sharesCard)
+  host.append(sharesCard)
   void googlePanel(host)
   const offlineCard = el('section', { class: 'settings-card' },
     el('p', { class: 'eyebrow' }, 'OFFLINE FIRST'), el('h2', {}, 'Локальные данные'),
