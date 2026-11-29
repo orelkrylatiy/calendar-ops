@@ -76,7 +76,8 @@ function themeButton() {
     theme = theme === 'dark' ? 'light' : 'dark'
     localStorage.setItem('calendar-theme', theme)
     applyTheme()
-    render()
+    if (account || publicMode) render()
+    else loginPage()
   })
 }
 function brand() {
