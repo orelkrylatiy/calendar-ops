@@ -441,7 +441,12 @@ async function googlePanel(host) {
   }
   if (!googleStatus.connected) {
     panel.append(el('p', { class: 'muted' }, 'Подключи Google-аккаунт, выбери календари и синхронизируй события в обе стороны.'),
-      button('Подключить Google Calendar', () => { location.href = '/api/v1/google/connect' }, 'primary'))
+      button('Подключить Google Calendar', async () => {
+        try {
+          const result = await api('google/connect', 'POST', {})
+          location.href = result.url
+        } catch (error) { notify(error.message, 'warning') }
+      }, 'primary'))
     host.append(panel)
     return
   }
