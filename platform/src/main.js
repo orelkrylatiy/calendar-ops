@@ -407,7 +407,9 @@ function calendarDialog(existing = null) {
     field('Часовой пояс', el('input', { name: 'timezone', value: existing?.timezone || timeZone(), required: '' })),
     el('p', { class: 'form-error', role: 'alert' }),
     el('div', { class: 'dialog-actions' }, existing && !existing.is_default ? button('Архивировать', async () => {
-      if (!confirm('Архивировать календарь? Его события сохранятся, но перестанут отображаться.')) return
+      const linked = googleStatus.calendars?.some(item => item.local_calendar_id === existing.id && item.enabled)
+      const warning = linked ? ' Синхронизация Google для этого календаря будет приостановлена.' : ''
+      if (!confirm('Архивировать календарь? Его события сохранятся, но перестанут отображаться.' + warning)) return
       try { await api('calendars/' + existing.id, 'DELETE'); dialog.close(); await refresh() }
       catch (error) { form.querySelector('[role=alert]').textContent = error.message }
     }, 'danger') : null, el('button', { type: 'submit', class: 'primary' }, 'Сохранить')))
