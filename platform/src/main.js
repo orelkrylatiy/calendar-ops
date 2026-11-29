@@ -311,11 +311,19 @@ function createEventDialog(existing = null, suggestedStart = null, suggestedEnd 
         const frequency = repeat.value, count = frequency === 'none' ? 1 : Math.max(2, Math.min(52, Number(repeatCount.value) || 4))
         const generated = []
         const startDate = new Date(start), endDate = new Date(end)
+        const addMonthsClamped = (value, amount) => {
+          const nextDate = new Date(value), day = nextDate.getDate()
+          nextDate.setDate(1)
+          nextDate.setMonth(nextDate.getMonth() + amount)
+          const lastDay = new Date(nextDate.getFullYear(), nextDate.getMonth() + 1, 0).getDate()
+          nextDate.setDate(Math.min(day, lastDay))
+          return nextDate
+        }
         for (let index = 0; index < count; index += 1) {
           let nextStart = new Date(startDate), nextEnd = new Date(endDate)
           if (frequency === 'daily') { nextStart.setDate(nextStart.getDate() + index); nextEnd.setDate(nextEnd.getDate() + index) }
           if (frequency === 'weekly') { nextStart.setDate(nextStart.getDate() + index * 7); nextEnd.setDate(nextEnd.getDate() + index * 7) }
-          if (frequency === 'monthly') { nextStart.setMonth(nextStart.getMonth() + index); nextEnd.setMonth(nextEnd.getMonth() + index) }
+          if (frequency === 'monthly') { nextStart = addMonthsClamped(startDate, index); nextEnd = addMonthsClamped(endDate, index) }
           generated.push({ ...base, id: crypto.randomUUID(), start: isAllDay ? nextStart.toISOString().slice(0, 10) : nextStart.toISOString(), end: isAllDay ? nextEnd.toISOString().slice(0, 10) : nextEnd.toISOString() })
         }
         for (const item of generated) await queueEventChange('create', null, item)
