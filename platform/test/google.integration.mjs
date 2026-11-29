@@ -22,8 +22,10 @@ test('Google OAuth connects and selected calendars import and export events', as
       }] }), { status: 200 })
     }
     if (String(url).includes('/events') && options.method === 'POST') {
-      const body = JSON.parse(options.body)
-      return new Response(JSON.stringify({ id: body.id, etag: '"new-etag"', updated: new Date().toISOString() }), { status: 200 })
+      return new Response(JSON.stringify({ error: { message: 'Event ID already exists' } }), { status: 409 })
+    }
+    if (String(url).includes('/events/') && options.method === 'GET') {
+      return new Response(JSON.stringify({ id: String(url).split('/').pop(), etag: '"existing-etag"', updated: new Date().toISOString() }), { status: 200 })
     }
     if (String(url).includes('/events/') && options.method === 'PATCH') {
       return new Response(JSON.stringify({ id: 'remote-event-1', etag: '"updated-etag"', updated: new Date().toISOString() }), { status: 200 })
@@ -108,5 +110,7 @@ test('Google OAuth connects and selected calendars import and export events', as
   assert.equal(secondSync.data.results[0].pushed, 1)
   const insertCall = calls.find(call => call.method === 'POST' && call.url.includes('/events'))
   assert.ok(insertCall)
-  assert.match(JSON.parse(insertCall.body).id, /^[0-9a-f]{64}$/)
+  const deterministicId = JSON.parse(insertCall.body).id
+  assert.match(deterministicId, /^[0-9a-f]{64}$/)
+  assert.ok(calls.some(call => call.method === 'GET' && call.url.endsWith('/events/' + deterministicId)))
 })
