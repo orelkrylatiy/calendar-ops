@@ -169,12 +169,13 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   db.exec(`CREATE TABLE IF NOT EXISTS tutor_students(tutor_id TEXT NOT NULL REFERENCES users(id), student_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(tutor_id,student_id));
     INSERT OR IGNORE INTO tutor_students SELECT DISTINCT tutor_id,student_id FROM lessons;
     CREATE TABLE IF NOT EXISTS telegram_links(user_id TEXT PRIMARY KEY REFERENCES users(id),chat_id TEXT NOT NULL UNIQUE,username TEXT NOT NULL DEFAULT '',timezone TEXT NOT NULL DEFAULT 'UTC',connected_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS telegram_link_tokens(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0 CHECK(used IN (0,1)));
+    CREATE TABLE IF NOT EXISTS telegram_link_tokens(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0 CHECK(used IN (0,1)),timezone TEXT NOT NULL DEFAULT 'UTC');
     CREATE INDEX IF NOT EXISTS telegram_link_user ON telegram_link_tokens(user_id,expires);
     CREATE TABLE IF NOT EXISTS telegram_outbox(id TEXT PRIMARY KEY,dedupe_key TEXT NOT NULL UNIQUE,user_id TEXT NOT NULL REFERENCES users(id),lesson_id TEXT REFERENCES lessons(id),lesson_signature TEXT,kind TEXT NOT NULL CHECK(kind IN ('created','updated','cancelled','reminder')),message TEXT NOT NULL,scheduled_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sending','sent','failed','cancelled')),attempts INTEGER NOT NULL DEFAULT 0,next_attempt TEXT NOT NULL,lease_until TEXT,sent_at TEXT,last_error TEXT,created_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS telegram_outbox_due ON telegram_outbox(status,next_attempt,scheduled_at);
     CREATE INDEX IF NOT EXISTS telegram_outbox_user ON telegram_outbox(user_id,status);
     CREATE TABLE IF NOT EXISTS telegram_updates(update_id INTEGER PRIMARY KEY,received_at TEXT NOT NULL);`)
+  tx(()=>{if(!all('PRAGMA table_info(telegram_link_tokens)').some(c=>c.name==='timezone'))db.exec("ALTER TABLE telegram_link_tokens ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")})
   if (!get("SELECT id FROM users WHERE role='admin' LIMIT 1")) {
     if (!adminUser || !adminPassword) {db.close();throw new Error('Set CALENDAR_ADMIN_USER and CALENDAR_ADMIN_PASSWORD (6+ characters) for first start')}
     run('INSERT INTO users(id,username,name,role,password) VALUES(?,?,?,?,?)',randomUUID(),username(adminUser),'Администратор','admin',passwordHash(password(adminPassword,minPassword)))
@@ -213,7 +214,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   const fullLesson=lesson=>({...lesson,tutor_name:get('SELECT name FROM users WHERE id=?',lesson.tutor_id)?.name||'Репетитор',student_name:get('SELECT name FROM users WHERE id=?',lesson.student_id)?.name||'Ученик'})
   function enqueueTelegram({userId,lessonId=null,signature=null,kind,message,scheduledAt=Date.now(),dedupeKey}){
     const at=new Date(scheduledAt).toISOString(),created=new Date().toISOString()
-    run('INSERT OR IGNORE INTO telegram_outbox(id,dedupe_key,user_id,lesson_id,lesson_signature,kind,message,scheduled_at,status,attempts,next_attempt,created_at) VALUES(?,?,?,?,?,?,?,?,"pending",0,?,?)',randomUUID(),dedupeKey,userId,lessonId,signature,kind,message,at,at,created)
+    run("INSERT OR IGNORE INTO telegram_outbox(id,dedupe_key,user_id,lesson_id,lesson_signature,kind,message,scheduled_at,status,attempts,next_attempt,created_at) VALUES(?,?,?,?,?,?,?,?,'pending',0,?,?)",randomUUID(),dedupeKey,userId,lessonId,signature,kind,message,at,at,created)
   }
   function telegramLessonMessage(lesson,userId,kind,zone){
     const heading={created:'Новое занятие',updated:'Занятие изменено',cancelled:'Занятие отменено',reminder:'Напоминание о занятии'}[kind]
@@ -286,7 +287,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(start){
         const payload=start[1]
         if(!payload)return {chatId,text:'Чтобы подключить уведомления, создайте ссылку в разделе «Мой профиль» календаря и откройте её в Telegram.'}
-        const pending=get('SELECT user_id FROM telegram_link_tokens WHERE hash=? AND used=0 AND expires>?',hash(payload),Date.now())
+        const pending=get('SELECT user_id,timezone FROM telegram_link_tokens WHERE hash=? AND used=0 AND expires>?',hash(payload),Date.now())
         if(!pending)return {chatId,text:'Ссылка недействительна или устарела. Создайте новую ссылку в профиле календаря.'}
         const bound=get('SELECT user_id FROM telegram_links WHERE chat_id=?',chatId)
         if(bound&&bound.user_id!==pending.user_id)return {chatId,text:'Этот Telegram уже подключён к другому аккаунту календаря.'}
@@ -297,7 +298,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
         const connectedAt=new Date().toISOString(),username=typeof message.from?.username==='string'?message.from.username.slice(0,64):''
         run('DELETE FROM telegram_links WHERE user_id=?',pending.user_id)
         run("UPDATE telegram_outbox SET status='cancelled' WHERE user_id=? AND status IN ('pending','sending')",pending.user_id)
-        run('INSERT INTO telegram_links(user_id,chat_id,username,timezone,connected_at) VALUES(?,?,?,?,?)',pending.user_id,chatId,username,'UTC',connectedAt)
+        run('INSERT INTO telegram_links(user_id,chat_id,username,timezone,connected_at) VALUES(?,?,?,?,?)',pending.user_id,chatId,username,pending.timezone||'UTC',connectedAt)
         scheduleUserReminders(pending.user_id)
         return {chatId,text:'Готово, '+owner.name+'! Telegram подключён. Теперь сюда будут приходить уведомления о занятиях и выбранные напоминания. Отключить их можно в профиле календаря или командой /stop.'}
       }
@@ -495,7 +496,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     if(method==='POST'&&path==='/api/v1/telegram/link'){
       if(!telegramConfigured)fail(503,'Telegram-бот ещё не настроен на сервере')
       const data=await body(req),zone=validTimezone(data.timezone),value=token(),expires=Date.now()+15*60000
-      tx(()=>{run('DELETE FROM telegram_link_tokens WHERE user_id=?',account.id);run('INSERT INTO telegram_link_tokens(hash,user_id,expires,used) VALUES(?,?,?,0)',hash(value),account.id,expires)})
+      tx(()=>{run('DELETE FROM telegram_link_tokens WHERE user_id=?',account.id);run('INSERT INTO telegram_link_tokens(hash,user_id,expires,used,timezone) VALUES(?,?,?,0,?)',hash(value),account.id,expires,zone)})
       return json(res,201,{url:'https://t.me/'+botUsername+'?start='+value,bot_username:botUsername,expires_at:new Date(expires).toISOString(),timezone:zone})
     }
     if(method==='DELETE'&&path==='/api/v1/telegram/link'){
