@@ -219,7 +219,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   function telegramLessonMessage(lesson,userId,kind,zone){
     const heading={created:'Новое занятие',updated:'Занятие изменено',cancelled:'Занятие отменено',reminder:'Напоминание о занятии'}[kind]
     const counterpart=userId===lesson.tutor_id?'Ученик: '+lesson.student_name:'Репетитор: '+lesson.tutor_name
-    const status=lesson.status==='tentative'?'Предварительно':'Подтверждено'
+    const status=lesson.status==='cancelled'?'Отменено':lesson.status==='tentative'?'Предварительно':lesson.status==='completed'?'Завершено':lesson.status==='no_show'?'Не состоялось':'Подтверждено'
     const lines=[heading,lesson.title,telegramDate(lesson.start,zone)+' — '+telegramDate(lesson.end,zone),counterpart,'Статус: '+status]
     if(kind==='reminder')lines.splice(2,0,'Начало через '+lesson.reminder_minutes+' мин.')
     return lines.join('\n')
@@ -227,7 +227,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   function queueLessonMessage(lesson,userId,kind){
     const link=get('SELECT timezone,connected_at FROM telegram_links WHERE user_id=?',userId)
     if(!link)return
-    const full=fullLesson(lesson),message=telegramLessonMessage(full,userId,kind,link.timezone||'UTC')
+    const full=fullLesson(lesson);if(kind==='cancelled')full.status='cancelled';const message=telegramLessonMessage(full,userId,kind,link.timezone||'UTC')
     enqueueTelegram({userId,lessonId:lesson.id,kind,message,dedupeKey:lesson.id+':'+kind+':'+lesson.revision+':'+userId})
   }
   function queueReminder(lesson,userId,link){
