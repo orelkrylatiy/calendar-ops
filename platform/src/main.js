@@ -230,7 +230,7 @@ function slotDialog(slot=null,at=null,until=null){
 }
 function availabilityPanel(host){
   const own=canAvailability(),owner=availabilityOwner()
-  const relevant=slots.filter(s=>s.tutor_id===owner&&Date.parse(s.end)>Date.now())
+  const relevant=slots.filter(s=>s.tutor_id===owner&&Date.parse(s.end)>Date.now()).sort((a,b)=>a.start.localeCompare(b.start))
   const free=freeSlots.filter(s=>s.tutor_id===owner&&Date.parse(s.end)>Date.now())
   const panel=el('section',{class:'availability-panel'},el('div',{class:'availability-heading'},el('div',{},el('h3',{},own?'Моё свободное время':'Свободное время · '+(users.find(u=>u.id===owner)?.name||'Участник')),el('p',{class:'muted'},own?'Выделите время в календаре или добавьте интервал.':'Занятия уже исключены из свободных интервалов.')),own?button('+ Интервал',()=>slotDialog()):null,button('×',()=>{availabilityOpen=false;availabilityMode=false;render()},'icon')))
   if(own)panel.append(button(availabilityMode?'Завершить выбор':'Выделять на календаре',()=>{availabilityMode=!availabilityMode;view='calendar';render()},availabilityMode?'primary':'secondary'))
