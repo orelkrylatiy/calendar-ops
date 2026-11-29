@@ -486,7 +486,7 @@ async function googleCalendarPicker() {
   const rows = external.map(item => {
     const previous = linked.get(item.id)
     const canWrite = item.accessRole === 'owner' || item.accessRole === 'writer'
-    const checkbox = el('input', { type: 'checkbox', name: 'selected', value: item.id, checked: !!previous, disabled: !canWrite })
+    const checkbox = el('input', { type: 'checkbox', name: 'selected', value: item.id, checked: !!previous && canWrite, disabled: !canWrite })
     const target = select('target-' + item.id, calendars.map(calendar => [calendar.id, calendar.name]), previous?.local_calendar_id || '')
     if (!previous) target.value = ''
     return el('div', { class: 'google-calendar-row' }, el('label', { class: 'checkbox-line' }, checkbox, item.summary, el('small', {}, item.primary ? 'Основной' : (canWrite ? item.accessRole : 'Только чтение — синхронизация недоступна'))),
