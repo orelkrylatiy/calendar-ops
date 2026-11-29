@@ -124,33 +124,56 @@ async function refreshPublic() {
     root.replaceChildren(el('main', { class: 'public-error' }, brand(), el('h1', {}, 'Расписание недоступно'), el('p', {}, error.message)))
   }
 }
+async function applyPendingToEvents() {
+  if (!account) return
+  const queue = await listMutations(account.id)
+  for (const mutation of queue) {
+    if (mutation.op === 'delete') {
+      events = events.filter(item => item.id !== mutation.event_id)
+      continue
+    }
+    if (!mutation.event) continue
+    const index = events.findIndex(item => item.id === mutation.event_id)
+    const local = { ...mutation.event, id: mutation.event_id, revision: index >= 0 ? events[index].revision : (mutation.base_revision || 0), source: 'local' }
+    if (index >= 0) events[index] = { ...events[index], ...local }
+    else events.push(local)
+  }
+}
 async function syncPending(showMessage = true) {
   if (!account || offline || !navigator.onLine) return
   const queue = await listMutations(account.id)
   pendingCount = queue.length
   if (!queue.length) return
-  const response = await api('sync', 'POST', { changes: queue })
-  let applied = 0, conflictCount = 0
-  for (const result of response.results || []) {
-    const mutation = queue.find(item => item.mutation_id === result.mutation_id)
-    if (!mutation) continue
-    if (result.ok) {
-      await removeMutation(result.mutation_id)
-      applied += 1
-      if (mutation.op === 'delete') events = events.filter(item => item.id !== mutation.event_id)
-      else if (result.event) {
-        const index = events.findIndex(item => item.id === result.event.id)
-        if (index >= 0) events[index] = result.event
-        else events.push(result.event)
-      }
-    } else if (result.conflict) {
-      await removeMutation(result.mutation_id)
-      conflicts.push({ event_id: mutation.event_id, local: mutation.event, remote: result.current, op: mutation.op })
-      conflictCount += 1
+  let applied = 0, conflictCount = 0, failureCount = 0
+  const byId = new Map(queue.map(item => [item.mutation_id, item]))
+  for (let offset = 0; offset < queue.length; offset += 100) {
+    const response = await api('sync', 'POST', { changes: queue.slice(offset, offset + 100) })
+    for (const result of response.results || []) {
+      const mutation = byId.get(result.mutation_id)
+      if (!mutation) continue
+      if (result.ok) {
+        await removeMutation(result.mutation_id)
+        applied += 1
+        if (mutation.op === 'delete') events = events.filter(item => item.id !== mutation.event_id)
+        else if (result.event) {
+          const index = events.findIndex(item => item.id === result.event.id)
+          if (index >= 0) events[index] = result.event
+          else events.push(result.event)
+        }
+      } else if (result.conflict) {
+        await removeMutation(result.mutation_id)
+        conflicts.push({ event_id: mutation.event_id, local: mutation.event, remote: result.current, op: mutation.op })
+        conflictCount += 1
+      } else failureCount += 1
     }
   }
   pendingCount = (await listMutations(account.id)).length
-  if (showMessage && (applied || conflictCount)) notify('Синхронизация: ' + applied + ' изменений' + (conflictCount ? ', конфликтов: ' + conflictCount : ''), conflictCount ? 'warning' : 'success')
+  if (showMessage && (applied || conflictCount || failureCount)) {
+    const message = 'Синхронизация: ' + applied + ' изменений' +
+      (conflictCount ? ', конфликтов: ' + conflictCount : '') +
+      (failureCount ? ', ошибок: ' + failureCount + ' — изменения оставлены в очереди' : '')
+    notify(message, conflictCount || failureCount ? 'warning' : 'success')
+  }
 }
 async function refresh() {
   if (publicMode) return refreshPublic()
@@ -174,6 +197,7 @@ async function refresh() {
     offline = false
     await syncPending(false)
     events = (await api('events')).events
+    await applyPendingToEvents()
     pendingCount = (await listMutations(account.id)).length
     await saveLocalSnapshot()
     render()
@@ -355,6 +379,7 @@ async function queueEventChange(op, previous, value) {
     if (navigator.onLine && !offline) {
       await syncPending()
       events = (await api('events')).events
+      await applyPendingToEvents()
       pendingCount = (await listMutations(account.id)).length
       await saveLocalSnapshot()
     } else notify('Сохранено на устройстве. Синхронизация произойдёт при подключении.', 'warning')
