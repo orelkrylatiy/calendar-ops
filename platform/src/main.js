@@ -297,7 +297,6 @@ function createEventDialog(existing = null, suggestedStart = null, suggestedEnd 
     field('Описание', el('textarea', { name: 'description', maxlength: '5000', rows: '3', placeholder: 'Заметки к событию' }, existing?.description || '')),
     el('label', { class: 'checkbox-line' }, allDay, 'Весь день'),
     timedFields, allDayFields, repeatRow,
-    field('Цвет события', el('input', { name: 'color', type: 'color', value: existing?.color || defaultCalendar.color })),
     field('Часовой пояс', el('input', { name: 'timezone', value: existing?.timezone || zone, maxlength: '100' })),
     el('p', { class: 'form-error', role: 'alert' }),
     el('div', { class: 'dialog-actions' }, existing ? button('Удалить событие', async () => {
@@ -331,7 +330,7 @@ function createEventDialog(existing = null, suggestedStart = null, suggestedEnd 
       const base = {
         calendar_id: calendarSelect.value, title: form.elements.title.value.trim(),
         description: form.elements.description.value, location: form.elements.location.value,
-        start, end, all_day: isAllDay, color: form.elements.color.value, timezone: form.elements.timezone.value.trim()
+        start, end, all_day: isAllDay, color: calendarById(calendarSelect.value)?.color || defaultCalendar.color, timezone: form.elements.timezone.value.trim()
       }
       if (!base.title) throw new Error('Введите название события')
       if (existing) await queueEventChange('update', existing, { ...base, id: existing.id })
