@@ -55,14 +55,8 @@ async function api(path, method = 'GET', data, headers = {}) {
   if (!response.ok) throw Object.assign(new Error(result.error || 'Ошибка запроса'), { status: response.status })
   return result
 }
-const localInput = value => {
-  const date = new Date(value)
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
-}
-const localDate = value => {
-  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value
-  return localInput(value).slice(0, 10)
-}
+const zonedInput = (value, zone) => Temporal.Instant.from(value).toZonedDateTimeISO(zone).toPlainDateTime().toString({ smallestUnit: 'minute' })
+const dateInZone = (value, zone) => Temporal.Instant.from(value).toZonedDateTimeISO(zone).toPlainDate().toString()
 const timeLabel = value => new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' }).format(new Date(value))
 const dateTimeLabel = value => new Intl.DateTimeFormat('ru-RU', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
@@ -244,13 +238,18 @@ function createEventDialog(existing = null, suggestedStart = null, suggestedEnd 
   if (!editable()) return
   const defaultCalendar = calendars.find(item => visibleCalendarIds.has(item.id)) || calendars[0]
   if (!defaultCalendar) return notify('Сначала создайте календарь')
-  const zone = timeZone()
-  const startValue = existing ? (existing.all_day ? existing.start : localInput(existing.start)) :
-    (suggestedStart ? localInput(new Date(suggestedStart).toISOString()) : localInput(new Date(Math.ceil((Date.now() + 1800000) / 1800000) * 1800000).toISOString()))
-  const endValue = existing ? (existing.all_day ? existing.end : localInput(existing.end)) :
-    (suggestedEnd ? localInput(new Date(suggestedEnd).toISOString()) : localInput(new Date(Date.parse(startValue) + 3600000).toISOString()))
-  const timedStartValue = existing?.all_day ? localInput(new Date(existing.start + 'T09:00:00').toISOString()) : startValue
-  const timedEndValue = existing?.all_day ? localInput(new Date(existing.start + 'T10:00:00').toISOString()) : endValue
+  const zone = existing?.timezone || timeZone()
+  const defaultStart = new Date(Math.ceil((Date.now() + 1800000) / 1800000) * 1800000).toISOString()
+  const startInstant = existing && !existing.all_day ? existing.start : suggestedStart !== null ? new Date(suggestedStart).toISOString() : defaultStart
+  const endInstant = existing && !existing.all_day ? existing.end : suggestedEnd !== null ? new Date(suggestedEnd).toISOString() : new Date(Date.parse(startInstant) + 3600000).toISOString()
+  const startValue = existing?.all_day ? existing.start : zonedInput(startInstant, zone)
+  const endValue = existing?.all_day ? existing.end : zonedInput(endInstant, zone)
+  const timedStartValue = existing?.all_day
+    ? zonedInput(Temporal.PlainDate.from(existing.start).toPlainDateTime({ hour: 9 }).toZonedDateTime(zone).toInstant().toString(), zone)
+    : startValue
+  const timedEndValue = existing?.all_day
+    ? zonedInput(Temporal.PlainDate.from(existing.start).toPlainDateTime({ hour: 10 }).toZonedDateTime(zone).toInstant().toString(), zone)
+    : endValue
   const form = el('form', { class: 'form event-form' })
   const dialog = el('dialog', { class: 'dialog event-dialog' })
   const calendarSelect = select('calendar_id', calendars.map(item => [item.id, item.name]), existing?.calendar_id || defaultCalendar.id)
@@ -259,8 +258,8 @@ function createEventDialog(existing = null, suggestedStart = null, suggestedEnd 
     field('Начало', el('input', { name: 'start_time', type: 'datetime-local', value: timedStartValue, required: '' })),
     field('Окончание', el('input', { name: 'end_time', type: 'datetime-local', value: timedEndValue, required: '' })))
   const allDayFields = el('div', { class: 'time-fields', hidden: !existing?.all_day },
-    field('С даты', el('input', { name: 'start_date', type: 'date', value: existing?.all_day ? existing.start : localDate(startValue) })),
-    field('По дату включительно', el('input', { name: 'end_date', type: 'date', value: existing?.all_day ? new Date(Date.parse(existing.end + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10) : localDate(startValue) })))
+    field('С даты', el('input', { name: 'start_date', type: 'date', value: existing?.all_day ? existing.start : dateInZone(startInstant, zone) })),
+    field('По дату включительно', el('input', { name: 'end_date', type: 'date', value: existing?.all_day ? Temporal.PlainDate.from(existing.end).subtract({ days: 1 }).toString() : dateInZone(startInstant, zone) })))
   const repeat = select('repeat', [['none', 'Не повторять'], ['daily', 'Каждый день'], ['weekly', 'Каждую неделю'], ['monthly', 'Каждый месяц']], 'none')
   const repeatCount = el('input', { name: 'repeat_count', type: 'number', min: '2', max: '52', value: '4' })
   const repeatRow = el('div', { class: 'repeat-row' }, field('Повторение', repeat), field('Количество', repeatCount))
@@ -298,35 +297,32 @@ function createEventDialog(existing = null, suggestedStart = null, suggestedEnd 
         if (!start || !inclusiveEnd || inclusiveEnd < start) throw new Error('Проверьте даты события')
         end = new Date(Date.parse(inclusiveEnd + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10)
       } else {
-        start = new Date(form.elements.start_time.value).toISOString()
-        end = new Date(form.elements.end_time.value).toISOString()
+        const selectedZone = form.elements.timezone.value.trim()
+        if (!selectedZone) throw new Error('Укажите часовой пояс')
+        start = Temporal.PlainDateTime.from(form.elements.start_time.value).toZonedDateTime(selectedZone).toInstant().toString()
+        end = Temporal.PlainDateTime.from(form.elements.end_time.value).toZonedDateTime(selectedZone).toInstant().toString()
       }
       if (start >= end) throw new Error('Окончание должно быть позже начала')
       const base = {
         calendar_id: calendarSelect.value, title: form.elements.title.value.trim(),
         description: form.elements.description.value, location: form.elements.location.value,
-        start, end, all_day: isAllDay, color: form.elements.color.value, timezone: form.elements.timezone.value
+        start, end, all_day: isAllDay, color: form.elements.color.value, timezone: form.elements.timezone.value.trim()
       }
       if (!base.title) throw new Error('Введите название события')
       if (existing) await queueEventChange('update', existing, { ...base, id: existing.id })
       else {
         const frequency = repeat.value, count = frequency === 'none' ? 1 : Math.max(2, Math.min(52, Number(repeatCount.value) || 4))
         const generated = []
-        const startDate = new Date(start), endDate = new Date(end)
-        const addMonthsClamped = (value, amount) => {
-          const nextDate = new Date(value), day = nextDate.getDate()
-          nextDate.setDate(1)
-          nextDate.setMonth(nextDate.getMonth() + amount)
-          const lastDay = new Date(nextDate.getFullYear(), nextDate.getMonth() + 1, 0).getDate()
-          nextDate.setDate(Math.min(day, lastDay))
-          return nextDate
-        }
+        const startDate = isAllDay ? Temporal.PlainDate.from(start) : Temporal.Instant.from(start).toZonedDateTimeISO(base.timezone)
+        const endDate = isAllDay ? Temporal.PlainDate.from(end) : Temporal.Instant.from(end).toZonedDateTimeISO(base.timezone)
+        const period = index => frequency === 'daily' ? { days: index } : frequency === 'weekly' ? { weeks: index } : frequency === 'monthly' ? { months: index } : { days: 0 }
         for (let index = 0; index < count; index += 1) {
-          let nextStart = new Date(startDate), nextEnd = new Date(endDate)
-          if (frequency === 'daily') { nextStart.setDate(nextStart.getDate() + index); nextEnd.setDate(nextEnd.getDate() + index) }
-          if (frequency === 'weekly') { nextStart.setDate(nextStart.getDate() + index * 7); nextEnd.setDate(nextEnd.getDate() + index * 7) }
-          if (frequency === 'monthly') { nextStart = addMonthsClamped(startDate, index); nextEnd = addMonthsClamped(endDate, index) }
-          generated.push({ ...base, id: crypto.randomUUID(), start: isAllDay ? nextStart.toISOString().slice(0, 10) : nextStart.toISOString(), end: isAllDay ? nextEnd.toISOString().slice(0, 10) : nextEnd.toISOString() })
+          const nextStart = startDate.add(period(index)), nextEnd = endDate.add(period(index))
+          generated.push({
+            ...base, id: crypto.randomUUID(),
+            start: isAllDay ? nextStart.toString() : nextStart.toInstant().toString(),
+            end: isAllDay ? nextEnd.toString() : nextEnd.toInstant().toString()
+          })
         }
         for (const item of generated) await queueEventChange('create', null, item)
       }
