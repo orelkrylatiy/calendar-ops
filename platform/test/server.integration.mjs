@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, scryptSync } from 'node:crypto'
 
 async function harness(options = {}) {
   const server = createApp({ dbPath: ':memory:', adminUser: 'owner', adminPassword: 'a-very-long-test-password', ...options })
@@ -105,10 +105,19 @@ test('old lesson data is copied into a neutral calendar without tutor/student de
   const dbPath = join(dir, 'legacy.sqlite')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const legacy = new DatabaseSync(dbPath)
-  legacy.exec("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL,password TEXT NOT NULL); INSERT INTO users VALUES('owner','owner','Owner','admin','unused'); CREATE TABLE lessons(id TEXT PRIMARY KEY,title TEXT NOT NULL,tutor_id TEXT NOT NULL,student_id TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,color TEXT,status TEXT); INSERT INTO lessons VALUES('old-1','Strategy call','tutor-id','student-id','2026-12-01T10:00:00.000Z','2026-12-01T11:00:00.000Z','#2563eb','confirmed');")
+  const studentHash = 'student-salt:' + scryptSync('student-password', 'student-salt', 64).toString('hex')
+  legacy.exec("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL,password TEXT NOT NULL); INSERT INTO users VALUES('owner','owner','Owner','admin','unused');")
+  legacy.prepare("INSERT INTO users VALUES(?,?,?,?,?)").run('student', 'student', 'Student', 'student', studentHash)
+  legacy.exec("CREATE TABLE lessons(id TEXT PRIMARY KEY,title TEXT NOT NULL,tutor_id TEXT NOT NULL,student_id TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,color TEXT,status TEXT); INSERT INTO lessons VALUES('old-1','Strategy call','tutor-id','student-id','2026-12-01T10:00:00.000Z','2026-12-01T11:00:00.000Z','#2563eb','confirmed');")
   legacy.close()
   const server = createApp({ dbPath })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const loginResponse = await fetch('http://127.0.0.1:' + server.address().port + '/api/v1/login', {
+    method: 'POST',
+    headers: { Origin: 'http://127.0.0.1:' + server.address().port, 'Content-Type': 'application/json', 'X-Calendar-Client': '1' },
+    body: JSON.stringify({ username: 'student', password: 'student-password' })
+  })
+  assert.equal(loginResponse.status, 401)
   await new Promise(resolve => server.close(resolve))
   const migrated = new DatabaseSync(dbPath)
   const row = migrated.prepare("SELECT e.*,c.name AS calendar_name FROM events e JOIN calendars c ON c.id=e.calendar_id WHERE e.id='legacy-old-1'").get()
@@ -116,5 +125,6 @@ test('old lesson data is copied into a neutral calendar without tutor/student de
   assert.equal(row.calendar_name, 'Импортированные события')
   assert.equal(row.description, 'Перенесено из предыдущей версии календаря')
   assert.equal(row.user_id, 'owner')
+  assert.equal(migrated.prepare("SELECT count(*) AS n FROM calendars WHERE user_id='student'").get().n, 0)
   migrated.close()
 })
