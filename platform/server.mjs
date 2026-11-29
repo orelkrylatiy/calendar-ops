@@ -1,713 +1,733 @@
 import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto'
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto'
 import { mkdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, resolve, extname, sep } from 'node:path'
+import { dirname, resolve, extname, sep, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const hash = value => createHash('sha256').update(value).digest('hex')
 const token = () => randomBytes(32).toString('base64url')
-// Human-entered codes use 36 random bits; session and reusable share tokens stay long.
-const shortCode = () => randomBytes(5).toString('base64url').slice(0,6)
-const subjects = ['unspecified','slovak','italian','german','english','spanish']
-const languages = [...subjects.filter(x=>x!=='unspecified'),'slavic']
-const labels={slovak:'Словацкий язык',slavic:'Славянские языки',italian:'Итальянский язык',german:'Немецкий язык',english:'Английский язык',spanish:'Испанский язык'}
-const tutorLanguages=value=>{if(!Array.isArray(value)||!value.length||value.some(x=>!languages.includes(x)))fail(400,'Выберите языки репетитора');return [...new Set(value)]}
-const amount=value=>{if(value===null)return null;if(!Number.isSafeInteger(value)||value<0||value>100000000)fail(400,'Некорректная сумма в копейках');return value}
-const financialKeys=['price_cents','payout_cents']
-const lessonView=(lesson,account)=>{if(account.role==='admin')return lesson;const copy={...lesson};for(const key of financialKeys)delete copy[key];return copy}
-const description=value=>{if(typeof value!=='string'||value.trim().length>2000)fail(400,'Описание: до 2000 символов');return value.trim()}
-const subject = value => {if(!subjects.includes(value))fail(400,'Выберите предмет');return value}
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }) }
-const passwordHash = password => {
-  const salt = randomBytes(16).toString('hex')
-  return salt + ':' + scryptSync(password, salt, 64).toString('hex')
-}
-const validPassword = (password, stored) => {
-  const [salt, digest] = stored.split(':')
-  return timingSafeEqual(scryptSync(password, salt, 64), Buffer.from(digest, 'hex'))
+const now = () => new Date().toISOString()
+const clean = (value, max = 120, optional = false) => {
+  if (optional && (value === undefined || value === null || value === '')) return ''
+  if (typeof value !== 'string' || (!optional && !value.trim()) || value.trim().length > max) fail(400, 'Проверьте текстовое поле')
+  return value.trim()
 }
 const username = value => {
   const name = typeof value === 'string' ? value.trim().toLowerCase() : ''
   if (!/^[a-z0-9._@+-]{3,80}$/.test(name)) fail(400, 'Логин: 3–80 латинских символов')
   return name
 }
-const password = (value,min=6) => {
-  if (typeof value !== 'string' || value.length < min || value.length > 128) fail(400, 'Пароль: '+min+'–128 символов')
+const password = value => {
+  if (typeof value !== 'string' || value.length < 6 || value.length > 128) fail(400, 'Пароль: 6–128 символов')
   return value
 }
-const clean = (value, max = 120) => {
-  if (typeof value !== 'string' || !value.trim() || value.trim().length > max) fail(400, 'Некорректное поле')
-  return value.trim()
+const passwordHash = value => {
+  const salt = randomBytes(16).toString('hex')
+  return salt + ':' + scryptSync(value, salt, 64).toString('hex')
 }
-const date = value => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(value) || !Number.isFinite(Date.parse(value))) fail(400, 'Нужна дата UTC ISO 8601')
-  const normalized=new Date(value).toISOString()
-  if(normalized!==(value.length===20?value.slice(0,-1)+'.000Z':value))fail(400,'Некорректная дата')
-  return normalized
+const validPassword = (value, stored) => {
+  try {
+    const parts = String(stored || '').split(':')
+    if (parts.length !== 2) return false
+    return timingSafeEqual(scryptSync(value, parts[0], 64), Buffer.from(parts[1], 'hex'))
+  } catch { return false }
 }
-const publicUser = ({id, username, name, role, avatar}) => ({id, username, name, role,avatar:avatar||''})
-const json = (res, status, value) => {
-  res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'})
+const json = (res, status, value, headers = {}) => {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers })
   res.end(JSON.stringify(value))
 }
 async function body(req) {
-  if (!req.headers['content-type']?.startsWith('application/json')) fail(415,'Требуется JSON')
+  if (!req.headers['content-type']?.startsWith('application/json')) fail(415, 'Требуется JSON')
   let size = 0
-  const parts = []
+  const chunks = []
   for await (const chunk of req) {
     size += chunk.length
-    if (size > 65536) fail(413,'Запрос слишком большой')
-    parts.push(chunk)
+    if (size > 1024 * 1024) fail(413, 'Запрос слишком большой')
+    chunks.push(chunk)
   }
   try {
-    const data = JSON.parse(Buffer.concat(parts).toString('utf8'))
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error()
-    return data
-  } catch { fail(400,'Некорректный JSON') }
+    const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
+    return value
+  } catch { fail(400, 'Некорректный JSON') }
 }
-const mime = {'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.json':'application/json','.webmanifest':'application/manifest+json','.svg':'image/svg+xml','.woff2':'font/woff2'}
+const mime = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json',
+  '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2', '.png': 'image/png', '.ico': 'image/x-icon'
+}
+const dateOnly = value => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) fail(400, 'Нужна дата в формате ГГГГ-ММ-ДД')
+  const parsed = new Date(value + 'T00:00:00.000Z')
+  if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) fail(400, 'Некорректная дата')
+  return value
+}
+const instant = value => {
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) fail(400, 'Нужны корректные дата и время')
+  return new Date(value).toISOString()
+}
+const timezone = value => {
+  const zone = typeof value === 'string' && value ? value : 'UTC'
+  if (zone.length > 100) fail(400, 'Некорректный часовой пояс')
+  try { new Intl.DateTimeFormat('en', { timeZone: zone }); return zone }
+  catch { fail(400, 'Некорректный часовой пояс') }
+}
+const palette = ['#2563eb', '#16a34a', '#d97706', '#db2777', '#7c3aed', '#0891b2', '#64748b', '#ea580c']
+const validColor = value => {
+  const color = value || '#2563eb'
+  if (!/^#[0-9a-f]{6}$/i.test(color)) fail(400, 'Выберите корректный цвет')
+  return color.toLowerCase()
+}
 
-// Half-open UTC ranges: subtract the union of booked intervals from each declared slot.
-export function subtractBusy(slots,busy){
-  const byTutor=new Map()
-  for(const item of busy){if(!byTutor.has(item.tutor_id))byTutor.set(item.tutor_id,[]);byTutor.get(item.tutor_id).push(item)}
-  const free=[]
-  for(const slot of slots){
-    let cursor=slot.start
-    const relevant=(byTutor.get(slot.tutor_id)||[]).filter(b=>b.start<slot.end&&b.end>slot.start).sort((a,b)=>a.start.localeCompare(b.start))
-    for(const b of relevant){
-      if(b.start>cursor)free.push({tutor_id:slot.tutor_id,start:cursor,end:b.start})
-      if(b.end>cursor)cursor=b.end
-      if(cursor>=slot.end)break
-    }
-    if(cursor<slot.end)free.push({tutor_id:slot.tutor_id,start:cursor,end:slot.end})
-  }
-  return free
-}
-export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/calendar.sqlite'), adminUser=process.env.CALENDAR_ADMIN_USER, adminPassword=process.env.CALENDAR_ADMIN_PASSWORD, secure=process.env.CALENDAR_SECURE_COOKIE==='1', origin=process.env.CALENDAR_ORIGIN, staticDir=resolve(here,'dist'), telegramBotToken=process.env.TELEGRAM_BOT_TOKEN||'', telegramBotUsername=process.env.TELEGRAM_BOT_USERNAME||'', telegramWebhookSecret=process.env.TELEGRAM_WEBHOOK_SECRET||'', telegramWebhookUrl=process.env.TELEGRAM_WEBHOOK_URL||'', telegramFetch=globalThis.fetch, telegramWorkerEnabled=true, telegramAutoWebhook=true, telegramPollIntervalMs=5000}={}) {
-  const botUsername=String(telegramBotUsername).replace(/^@/,'')
-  const publicOrigin=String(origin||'').replace(/\/$/,'')
-  const webhookUrl=telegramWebhookUrl|| (publicOrigin?publicOrigin+'/api/telegram/webhook':'')
-  const telegramConfigured=!!(telegramBotToken&&/^[A-Za-z0-9_]{5,32}$/.test(botUsername)&&/bot$/i.test(botUsername)&&/^[A-Za-z0-9_-]{32,256}$/.test(telegramWebhookSecret)&&webhookUrl.startsWith('https://')&&typeof telegramFetch==='function')
-  if(dbPath !== ':memory:') mkdirSync(dirname(resolve(dbPath)),{recursive:true,mode:0o700})
-  const db = new DatabaseSync(dbPath)
-  db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
-  CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','tutor','student')), password TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS invites(hash TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('tutor','student')), expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
-  CREATE TABLE IF NOT EXISTS lessons(id TEXT PRIMARY KEY, title TEXT NOT NULL, tutor_id TEXT NOT NULL REFERENCES users(id), student_id TEXT NOT NULL REFERENCES users(id), start TEXT NOT NULL, end TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('tentative','confirmed','completed','cancelled','no_show')), CHECK(start<end));
-  CREATE INDEX IF NOT EXISTS lesson_tutor ON lessons(tutor_id,start,end);
-  CREATE INDEX IF NOT EXISTS lesson_student ON lessons(student_id,start,end);
-  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, lesson_id TEXT NOT NULL, before TEXT, after TEXT, created TEXT NOT NULL);
-  `)
-  const get = (sql,...args) => db.prepare(sql).get(...args)
-  const all = (sql,...args) => db.prepare(sql).all(...args)
-  const run = (sql,...args) => db.prepare(sql).run(...args)
-  let inTransaction=false
+export function createApp({
+  dbPath = process.env.CALENDAR_DB || resolve(here, 'data/calendar.sqlite'),
+  adminUser = process.env.CALENDAR_ADMIN_USER,
+  adminPassword = process.env.CALENDAR_ADMIN_PASSWORD,
+  secure = process.env.CALENDAR_SECURE_COOKIE === '1',
+  origin = process.env.CALENDAR_ORIGIN,
+  staticDir = resolve(here, 'dist'),
+  googleClientId = process.env.GOOGLE_CLIENT_ID || '',
+  googleClientSecret = process.env.GOOGLE_CLIENT_SECRET || '',
+  googleTokenEncryptionKey = process.env.GOOGLE_TOKEN_ENCRYPTION_KEY || '',
+  googleRedirectUri = process.env.GOOGLE_REDIRECT_URI || '',
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const databasePath = dbPath === ':memory:' ? dbPath : (isAbsolute(dbPath) ? dbPath : resolve(here, dbPath))
+  if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(databasePath)
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
+  db.exec("CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'admin',password TEXT NOT NULL);")
+  db.exec('CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);')
+  db.exec("CREATE TABLE IF NOT EXISTS calendars(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,color TEXT NOT NULL,timezone TEXT NOT NULL DEFAULT 'UTC',is_default INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);")
+  db.exec("CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,calendar_id TEXT NOT NULL REFERENCES calendars(id),user_id TEXT NOT NULL REFERENCES users(id),title TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',location TEXT NOT NULL DEFAULT '',start TEXT NOT NULL,end TEXT NOT NULL,all_day INTEGER NOT NULL DEFAULT 0,color TEXT NOT NULL,timezone TEXT NOT NULL DEFAULT 'UTC',revision INTEGER NOT NULL DEFAULT 1,source TEXT NOT NULL DEFAULT 'local',google_event_id TEXT,google_etag TEXT,google_updated_at TEXT,google_synced_at TEXT,deleted_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,CHECK(start<end));")
+  db.exec('CREATE INDEX IF NOT EXISTS events_owner_start ON events(user_id,start,end); CREATE INDEX IF NOT EXISTS events_calendar_start ON events(calendar_id,start,end); CREATE UNIQUE INDEX IF NOT EXISTS events_google_id ON events(calendar_id,google_event_id) WHERE google_event_id IS NOT NULL;')
+  db.exec("CREATE TABLE IF NOT EXISTS calendar_shares(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),token_hash TEXT NOT NULL UNIQUE,name TEXT NOT NULL,mode TEXT NOT NULL CHECK(mode IN ('details','busy')),expires_at INTEGER,created_at TEXT NOT NULL);")
+  db.exec('CREATE TABLE IF NOT EXISTS calendar_share_items(share_id TEXT NOT NULL REFERENCES calendar_shares(id) ON DELETE CASCADE,calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,PRIMARY KEY(share_id,calendar_id));')
+  db.exec('CREATE TABLE IF NOT EXISTS mutations(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),result_json TEXT NOT NULL,created_at TEXT NOT NULL);')
+  db.exec('CREATE TABLE IF NOT EXISTS app_migrations(name TEXT PRIMARY KEY,applied_at TEXT NOT NULL);')
+  db.exec('CREATE TABLE IF NOT EXISTS google_connections(user_id TEXT PRIMARY KEY REFERENCES users(id),tokens TEXT NOT NULL,connected_at TEXT NOT NULL);')
+  db.exec('CREATE TABLE IF NOT EXISTS google_oauth_states(state_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),verifier TEXT NOT NULL,expires_at INTEGER NOT NULL);')
+  db.exec('CREATE TABLE IF NOT EXISTS google_calendar_links(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),google_calendar_id TEXT NOT NULL,google_summary TEXT NOT NULL,local_calendar_id TEXT NOT NULL REFERENCES calendars(id),enabled INTEGER NOT NULL DEFAULT 1,last_synced_at TEXT,UNIQUE(user_id,google_calendar_id));')
+  db.exec('CREATE INDEX IF NOT EXISTS google_links_owner ON google_calendar_links(user_id,enabled);')
+
+  const get = (sql, ...args) => db.prepare(sql).get(...args)
+  const all = (sql, ...args) => db.prepare(sql).all(...args)
+  const run = (sql, ...args) => db.prepare(sql).run(...args)
   const tx = fn => {
-    if(inTransaction)return fn()
-    db.exec('BEGIN IMMEDIATE');inTransaction=true
-    try {const value=fn();db.exec('COMMIT');return value}
-    catch(e){db.exec('ROLLBACK');throw e}
-    finally{inTransaction=false}
+    db.exec('BEGIN IMMEDIATE')
+    try { const result = fn(); db.exec('COMMIT'); return result }
+    catch (error) { db.exec('ROLLBACK'); throw error }
   }
-  const minPassword=6
-  tx(()=>{
-    const cols=new Set(all('PRAGMA table_info(users)').map(c=>c.name))
-    if(!cols.has('avatar'))db.exec("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
-    if(!cols.has('archived'))db.exec('ALTER TABLE users ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1))')
-    if(!cols.has('description'))db.exec("ALTER TABLE users ADD COLUMN description TEXT NOT NULL DEFAULT ''")
-    if(!cols.has('default_price_cents'))db.exec("ALTER TABLE users ADD COLUMN default_price_cents INTEGER CHECK(default_price_cents IS NULL OR (typeof(default_price_cents)='integer' AND default_price_cents BETWEEN 0 AND 100000000))")
-    if(!cols.has('default_payout_cents'))db.exec("ALTER TABLE users ADD COLUMN default_payout_cents INTEGER CHECK(default_payout_cents IS NULL OR (typeof(default_payout_cents)='integer' AND default_payout_cents BETWEEN 0 AND 100000000))")
-    if(!cols.has('languages'))db.exec("ALTER TABLE users ADD COLUMN languages TEXT NOT NULL DEFAULT '[]'")
-    if(!all('PRAGMA table_info(invites)').some(c=>c.name==='languages'))db.exec("ALTER TABLE invites ADD COLUMN languages TEXT NOT NULL DEFAULT '[]'")
-  })
-  const withLanguages=u=>({...u,languages:JSON.parse(u.languages||'[]')})
-  const accountView=u=>({...publicUser(u),...(u.role==='tutor'?{languages:JSON.parse(u.languages||'[]')}:{})})
-  tx(()=>{if(!all('PRAGMA table_info(users)').some(c=>c.name==='guest'))db.exec('ALTER TABLE users ADD COLUMN guest INTEGER NOT NULL DEFAULT 0 CHECK(guest IN (0,1))')})
-  tx(()=>{if(!all('PRAGMA table_info(users)').some(c=>c.name==='subject'))db.exec("ALTER TABLE users ADD COLUMN subject TEXT NOT NULL DEFAULT 'unspecified' CHECK(subject IN ('unspecified','slovak','italian','german','english','spanish'))")})
-  db.exec(`CREATE TABLE IF NOT EXISTS student_access(hash TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES users(id),kind TEXT NOT NULL CHECK(kind IN ('claim','share')),expires INTEGER NOT NULL,UNIQUE(student_id,kind));`)
-  const freshCode=()=>{
-    for(let i=0;i<20;i++){const code=shortCode(), key=hash(code);if(!get('SELECT 1 FROM invites WHERE hash=?',key)&&!get('SELECT 1 FROM student_access WHERE hash=?',key))return code}
-    fail(503,'Не удалось создать код, попробуйте ещё раз')
+  const publicOrigin = String(origin || '').replace(/\/$/, '')
+  const redirectUri = googleRedirectUri || (publicOrigin ? publicOrigin + '/api/google/callback' : '')
+  const encryptionKey = googleTokenEncryptionKey ? createHash('sha256').update(googleTokenEncryptionKey).digest() : null
+  const googleConfigured = !!(googleClientId && googleClientSecret && encryptionKey && redirectUri.startsWith('https://') && typeof fetchImpl === 'function')
+  const encrypt = value => {
+    if (!encryptionKey) fail(503, 'Google Calendar не настроен')
+    const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', encryptionKey, iv)
+    const encrypted = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()])
+    return [iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), encrypted.toString('base64url')].join('.')
   }
-  // Upgrade databases created by the original MVP without losing lesson IDs or audit history.
-  if (!get("SELECT sql FROM sqlite_master WHERE type='table' AND name='lessons'").sql.includes("'tentative'")) {
-    tx(()=>{
-      db.exec(`CREATE TABLE lessons_v2(id TEXT PRIMARY KEY, title TEXT NOT NULL, tutor_id TEXT NOT NULL REFERENCES users(id), student_id TEXT NOT NULL REFERENCES users(id), start TEXT NOT NULL, end TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('tentative','confirmed','completed','cancelled','no_show')), CHECK(start<end));
-        INSERT INTO lessons_v2 SELECT id,title,tutor_id,student_id,start,end,CASE WHEN status='scheduled' THEN 'confirmed' ELSE status END FROM lessons;
-        DROP TABLE lessons;
-        ALTER TABLE lessons_v2 RENAME TO lessons;
-        CREATE INDEX lesson_tutor ON lessons(tutor_id,start,end);
-        CREATE INDEX lesson_student ON lessons(student_id,start,end);`)
-    })
+  const decrypt = value => {
+    const parts = String(value).split('.')
+    if (parts.length !== 3 || !encryptionKey) fail(503, 'Не удалось расшифровать Google-токен')
+    const decipher = createDecipheriv('aes-256-gcm', encryptionKey, Buffer.from(parts[0], 'base64url'))
+    decipher.setAuthTag(Buffer.from(parts[1], 'base64url'))
+    return JSON.parse(Buffer.concat([decipher.update(Buffer.from(parts[2], 'base64url')), decipher.final()]).toString('utf8'))
   }
-  tx(()=>{
-    const columns=new Set(all('PRAGMA table_info(lessons)').map(c=>c.name))
-    if(!columns.has('lesson_type')) db.exec("ALTER TABLE lessons ADD COLUMN lesson_type TEXT NOT NULL DEFAULT 'regular' CHECK(lesson_type IN ('regular','trial'))")
-    if(!columns.has('payment_status')) db.exec("ALTER TABLE lessons ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK(payment_status IN ('unpaid','paid'))")
-    if(!columns.has('color'))db.exec("ALTER TABLE lessons ADD COLUMN color TEXT NOT NULL DEFAULT 'auto' CHECK(color IN ('auto','blue','green','amber','rose','violet','teal'))")
-    if(!columns.has('series_id'))db.exec('ALTER TABLE lessons ADD COLUMN series_id TEXT')
-    if(!columns.has('revision'))db.exec('ALTER TABLE lessons ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1)')
-    if(!columns.has('price_cents'))db.exec('ALTER TABLE lessons ADD COLUMN price_cents INTEGER CHECK(price_cents IS NULL OR (typeof(price_cents)=\'integer\' AND price_cents BETWEEN 0 AND 100000000))')
-    if(!columns.has('payout_cents'))db.exec("ALTER TABLE lessons ADD COLUMN payout_cents INTEGER CHECK(payout_cents IS NULL OR (typeof(payout_cents)='integer' AND payout_cents BETWEEN 0 AND 100000000))")
-    if(!columns.has('lesson_subject')){
-      db.exec("ALTER TABLE lessons ADD COLUMN lesson_subject TEXT NOT NULL DEFAULT 'unspecified'")
-      db.exec("UPDATE lessons SET lesson_subject=COALESCE((SELECT subject FROM users WHERE id=lessons.student_id),'unspecified')")
-    }
-    if(!columns.has('receipt_received')) db.exec('ALTER TABLE lessons ADD COLUMN receipt_received INTEGER NOT NULL DEFAULT 0 CHECK(receipt_received IN (0,1))')
-    if(!columns.has('reminder_minutes')) db.exec('ALTER TABLE lessons ADD COLUMN reminder_minutes INTEGER CHECK(reminder_minutes IS NULL OR reminder_minutes IN (5,10,15,30,60,1440))')
-  })
-  db.exec(`CREATE TRIGGER IF NOT EXISTS lesson_amount_insert BEFORE INSERT ON lessons WHEN (NEW.price_cents IS NOT NULL AND (typeof(NEW.price_cents)!='integer' OR NEW.price_cents NOT BETWEEN 0 AND 100000000)) OR (NEW.payout_cents IS NOT NULL AND (typeof(NEW.payout_cents)!='integer' OR NEW.payout_cents NOT BETWEEN 0 AND 100000000)) BEGIN SELECT RAISE(ABORT,'invalid lesson amount'); END;
-    CREATE TRIGGER IF NOT EXISTS lesson_amount_update BEFORE UPDATE OF price_cents,payout_cents ON lessons WHEN (NEW.price_cents IS NOT NULL AND (typeof(NEW.price_cents)!='integer' OR NEW.price_cents NOT BETWEEN 0 AND 100000000)) OR (NEW.payout_cents IS NOT NULL AND (typeof(NEW.payout_cents)!='integer' OR NEW.payout_cents NOT BETWEEN 0 AND 100000000)) BEGIN SELECT RAISE(ABORT,'invalid lesson amount'); END;`)
-  db.exec(`CREATE TABLE IF NOT EXISTS availability(id TEXT PRIMARY KEY,tutor_id TEXT NOT NULL REFERENCES users(id),start TEXT NOT NULL,end TEXT NOT NULL,CHECK(start<end));
-    CREATE INDEX IF NOT EXISTS availability_tutor ON availability(tutor_id,start,end);`)
-  tx(()=>{const cols=new Set(all('PRAGMA table_info(availability)').map(c=>c.name));if(!cols.has('series_id'))db.exec('ALTER TABLE availability ADD COLUMN series_id TEXT');if(!cols.has('kind'))db.exec("ALTER TABLE availability ADD COLUMN kind TEXT NOT NULL DEFAULT 'open' CHECK(kind IN ('open','blocked'))")})
-  db.exec('CREATE INDEX IF NOT EXISTS lesson_series ON lessons(series_id,start); CREATE INDEX IF NOT EXISTS availability_series ON availability(series_id,start)')
-  db.exec(`CREATE TABLE IF NOT EXISTS tutor_students(tutor_id TEXT NOT NULL REFERENCES users(id), student_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(tutor_id,student_id));
-    INSERT OR IGNORE INTO tutor_students SELECT DISTINCT tutor_id,student_id FROM lessons;
-    CREATE TABLE IF NOT EXISTS telegram_links(user_id TEXT PRIMARY KEY REFERENCES users(id),chat_id TEXT NOT NULL UNIQUE,username TEXT NOT NULL DEFAULT '',timezone TEXT NOT NULL DEFAULT 'UTC',connected_at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS telegram_link_tokens(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0 CHECK(used IN (0,1)),timezone TEXT NOT NULL DEFAULT 'UTC');
-    CREATE INDEX IF NOT EXISTS telegram_link_user ON telegram_link_tokens(user_id,expires);
-    CREATE TABLE IF NOT EXISTS telegram_outbox(id TEXT PRIMARY KEY,dedupe_key TEXT NOT NULL UNIQUE,user_id TEXT NOT NULL REFERENCES users(id),lesson_id TEXT REFERENCES lessons(id),lesson_signature TEXT,kind TEXT NOT NULL CHECK(kind IN ('created','updated','cancelled','reminder')),message TEXT NOT NULL,scheduled_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sending','sent','failed','cancelled')),attempts INTEGER NOT NULL DEFAULT 0,next_attempt TEXT NOT NULL,lease_until TEXT,sent_at TEXT,last_error TEXT,created_at TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS telegram_outbox_due ON telegram_outbox(status,next_attempt,scheduled_at);
-    CREATE INDEX IF NOT EXISTS telegram_outbox_user ON telegram_outbox(user_id,status);
-    CREATE TABLE IF NOT EXISTS telegram_updates(update_id INTEGER PRIMARY KEY,received_at TEXT NOT NULL);`)
-  tx(()=>{if(!all('PRAGMA table_info(telegram_link_tokens)').some(c=>c.name==='timezone'))db.exec("ALTER TABLE telegram_link_tokens ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")})
-  if (!get("SELECT id FROM users WHERE role='admin' LIMIT 1")) {
-    if (!adminUser || !adminPassword) {db.close();throw new Error('Set CALENDAR_ADMIN_USER and CALENDAR_ADMIN_PASSWORD (6+ characters) for first start')}
-    run('INSERT INTO users(id,username,name,role,password) VALUES(?,?,?,?,?)',randomUUID(),username(adminUser),'Администратор','admin',passwordHash(password(adminPassword,minPassword)))
-  }
-  const cookie = (value, age) => 'calendar_session='+value+'; Path=/; HttpOnly; SameSite=Lax; Max-Age='+age+(secure?'; Secure':'')
-  const sessionToken = req => (req.headers.cookie||'').match(/(?:^|;\s*)calendar_session=([A-Za-z0-9_-]+)/)?.[1]
-  function user(req) {
+  const accountView = account => ({ id: account.id, username: account.username, name: account.name })
+  const sessionCookie = (value, age) => 'calendar_session=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '')
+  const sessionToken = req => (req.headers.cookie || '').match(/(?:^|;\s*)calendar_session=([A-Za-z0-9_-]+)/)?.[1]
+  function currentUser(req) {
     const raw = sessionToken(req)
-    const account = raw && get('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires>? AND u.archived=0',hash(raw),Date.now())
-    if(!account) fail(401,'Войдите в аккаунт')
-    return accountView(account)
+    const account = raw && get("SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires>? AND u.role='admin'", hash(raw), Date.now())
+    if (!account) fail(401, 'Войдите в календарь')
+    return account
   }
-  function admin(account) {if(account.role!=='admin') fail(403,'Недостаточно прав')}
-  function login(req,res,account) {
-    const raw=token(), old=sessionToken(req)
-    if(old) run('DELETE FROM sessions WHERE hash=?',hash(old))
-    run('DELETE FROM sessions WHERE expires<=?',Date.now())
-    run('INSERT INTO sessions VALUES(?,?,?)',hash(raw),account.id,Date.now()+86400000)
-    res.setHeader('Set-Cookie',cookie(raw,86400))
-    return json(res,200,{user:accountView(account)})
+  function login(req, res, account) {
+    const raw = token(), previous = sessionToken(req)
+    if (previous) run('DELETE FROM sessions WHERE hash=?', hash(previous))
+    run('DELETE FROM sessions WHERE expires<=?', Date.now())
+    run('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)', hash(raw), account.id, Date.now() + 30 * 86400000)
+    return json(res, 200, { user: accountView(account) }, { 'Set-Cookie': sessionCookie(raw, 30 * 86400) })
   }
   const attempts = new Map()
-  function limit(req) {
-    const now=Date.now(), ip=req.socket.remoteAddress
-    if(attempts.size>2000) for(const [key,val] of attempts) if(val.until<now) attempts.delete(key)
-    const old=attempts.get(ip)
-    if(old && old.until>now) {if(++old.count>20) fail(429,'Попробуйте позже')}
-    else {if(attempts.size>5000) fail(429,'Попробуйте позже');attempts.set(ip,{count:1,until:now+60000})}
+  function rateLimit(req) {
+    const ip = req.socket.remoteAddress || 'unknown', stamp = Date.now(), previous = attempts.get(ip)
+    if (attempts.size > 2000) for (const [key, value] of attempts) if (value.until < stamp) attempts.delete(key)
+    if (previous && previous.until > stamp) {
+      previous.count += 1
+      if (previous.count > 20) fail(429, 'Слишком много попыток. Попробуйте позже')
+    } else attempts.set(ip, { count: 1, until: stamp + 60000 })
   }
-  const dummyHash=passwordHash(token())
-  const selectLessons='SELECT l.*, t.name AS tutor_name, s.name AS student_name, l.lesson_subject AS subject FROM lessons l JOIN users t ON t.id=l.tutor_id JOIN users s ON s.id=l.student_id'
-  const reminderChoices=[5,10,15,30,60,1440]
-  const validTimezone=value=>{if(typeof value!=='string'||!value||value.length>100)fail(400,'Некорректный часовой пояс');try{new Intl.DateTimeFormat('ru-RU',{timeZone:value});return value}catch{fail(400,'Некорректный часовой пояс')}}
-  const reminderSignature=lesson=>hash([lesson.id,lesson.title,lesson.lesson_subject,lesson.lesson_type,lesson.start,lesson.end,lesson.tutor_id,lesson.student_id,lesson.status,lesson.reminder_minutes??''].join('|'))
-  const telegramDate=(value,zone)=>new Intl.DateTimeFormat('ru-RU',{weekday:'short',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit',timeZone:zone}).format(new Date(value))
-  const fullLesson=lesson=>({...lesson,tutor_name:get('SELECT name FROM users WHERE id=?',lesson.tutor_id)?.name||'Репетитор',student_name:get('SELECT name FROM users WHERE id=?',lesson.student_id)?.name||'Ученик'})
-  function enqueueTelegram({userId,lessonId=null,signature=null,kind,message,scheduledAt=Date.now(),dedupeKey}){
-    const at=new Date(scheduledAt).toISOString(),created=new Date().toISOString()
-    run("INSERT OR IGNORE INTO telegram_outbox(id,dedupe_key,user_id,lesson_id,lesson_signature,kind,message,scheduled_at,status,attempts,next_attempt,created_at) VALUES(?,?,?,?,?,?,?,?,'pending',0,?,?)",randomUUID(),dedupeKey,userId,lessonId,signature,kind,message,at,at,created)
+  const defaultCalendar = userId => get('SELECT * FROM calendars WHERE user_id=? AND archived=0 ORDER BY is_default DESC,created_at LIMIT 1', userId)
+  function createCalendarRow(userId, name, color, zone, isDefault = 0) {
+    const id = randomUUID(), stamp = now()
+    run('INSERT INTO calendars(id,user_id,name,color,timezone,is_default,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)', id, userId, name, color, zone, isDefault, stamp, stamp)
+    return get('SELECT * FROM calendars WHERE id=?', id)
   }
-  function telegramLessonMessage(lesson,userId,kind,zone){
-    const heading={created:'Новое занятие',updated:'Занятие изменено',cancelled:'Занятие отменено',reminder:'Напоминание о занятии'}[kind]
-    const counterpart=userId===lesson.tutor_id?'Ученик: '+lesson.student_name:'Репетитор: '+lesson.tutor_name
-    const status=lesson.status==='cancelled'?'Отменено':lesson.status==='tentative'?'Предварительно':lesson.status==='completed'?'Завершено':lesson.status==='no_show'?'Не состоялось':'Подтверждено'
-    const lines=[heading,lesson.title,telegramDate(lesson.start,zone)+' — '+telegramDate(lesson.end,zone),counterpart,'Статус: '+status]
-    if(kind==='reminder')lines.splice(2,0,'Начало через '+lesson.reminder_minutes+' мин.')
-    return lines.join('\n')
+  for (const account of all("SELECT id,name FROM users WHERE role='admin'")) {
+    if (!defaultCalendar(account.id)) createCalendarRow(account.id, 'Личный', palette[0], 'UTC', 1)
   }
-  function queueLessonMessage(lesson,userId,kind){
-    const link=get('SELECT timezone,connected_at FROM telegram_links WHERE user_id=?',userId)
-    if(!link)return
-    const full=fullLesson(lesson);if(kind==='cancelled')full.status='cancelled';const message=telegramLessonMessage(full,userId,kind,link.timezone||'UTC')
-    enqueueTelegram({userId,lessonId:lesson.id,kind,message,dedupeKey:lesson.id+':'+kind+':'+lesson.revision+':'+userId})
-  }
-  function queueSeriesCreated(seriesId){
-    const lessons=all(selectLessons+' WHERE l.series_id=? ORDER BY l.start',seriesId)
-    if(!lessons.length)return
-    const first=lessons[0],last=lessons[lessons.length-1]
-    for(const userId of [...new Set([first.tutor_id,first.student_id])]){
-      const link=get('SELECT timezone FROM telegram_links WHERE user_id=?',userId);if(!link)continue
-      const counterpart=userId===first.tutor_id?'Ученик: '+first.student_name:'Репетитор: '+first.tutor_name
-      const message=['Создана серия занятий',first.title,'Занятий: '+lessons.length,'Первое: '+telegramDate(first.start,link.timezone||'UTC'),'Последнее: '+telegramDate(last.start,link.timezone||'UTC'),counterpart].join('\n')
-      enqueueTelegram({userId,lessonId:first.id,kind:'created',message,dedupeKey:'series:'+seriesId+':created:'+userId})
+  const admin = get("SELECT id FROM users WHERE role='admin' ORDER BY rowid LIMIT 1")
+  if (!admin) {
+    if (!adminUser || !adminPassword) {
+      db.close()
+      throw new Error('Для первого запуска задайте CALENDAR_ADMIN_USER и CALENDAR_ADMIN_PASSWORD')
     }
+    const id = randomUUID()
+    run('INSERT INTO users(id,username,name,role,password) VALUES(?,?,?,?,?)', id, username(adminUser), 'Мой календарь', 'admin', passwordHash(password(adminPassword)))
+    createCalendarRow(id, 'Личный', palette[0], 'Europe/Berlin', 1)
   }
-  function queueSeriesCancelled(lessons){
-    if(!lessons.length)return
-    const recipients=new Map()
-    for(const lesson of lessons)for(const userId of new Set([lesson.tutor_id,lesson.student_id])){
-      if(!recipients.has(userId))recipients.set(userId,[])
-      recipients.get(userId).push(lesson)
-    }
-    for(const [userId,items] of recipients){
-      const link=get('SELECT timezone FROM telegram_links WHERE user_id=?',userId);if(!link)continue
-      const first=items[0],last=items.at(-1)
-      const counterpart=userId===first.tutor_id?'Ученик: '+first.student_name:'Репетитор: '+first.tutor_name
-      const message=['Серия занятий отменена',first.title,'Отменено занятий: '+items.length,'Первое: '+telegramDate(first.start,link.timezone||'UTC'),'Последнее: '+telegramDate(last.start,link.timezone||'UTC'),counterpart].join('\n')
-      enqueueTelegram({userId,lessonId:first.id,kind:'cancelled',message,dedupeKey:'series:'+first.series_id+':cancelled:'+first.start+':'+userId})
-    }
-  }
-  function queueReminder(lesson,userId,link){
-    if(lesson.reminder_minutes==null||lesson.status==='cancelled'||lesson.status==='no_show')return
-    const start=Date.parse(lesson.start);if(!Number.isFinite(start)||start<=Date.now())return
-    const signature=reminderSignature(lesson),scheduledAt=Math.max(Date.now(),start-lesson.reminder_minutes*60000)
-    const full=fullLesson(lesson),message=telegramLessonMessage(full,userId,'reminder',link.timezone||'UTC')
-    enqueueTelegram({userId,lessonId:lesson.id,signature,kind:'reminder',message,scheduledAt,dedupeKey:lesson.id+':reminder:'+signature+':'+userId+':'+link.connected_at})
-  }
-  function scheduleUserReminders(userId){
-    const link=get('SELECT timezone,connected_at FROM telegram_links WHERE user_id=?',userId);if(!link)return
-    const rows=all(selectLessons+" WHERE (l.tutor_id=? OR l.student_id=?) AND l.status NOT IN ('cancelled','no_show') AND l.reminder_minutes IS NOT NULL AND l.start>? ORDER BY l.start",userId,userId,new Date().toISOString())
-    for(const lesson of rows)queueReminder(lesson,userId,link)
-  }
-  function notifyLessonChange(previous,lesson,skipEventNotification=false){
-    const oldUsers=previous?[...new Set([previous.tutor_id,previous.student_id])]:[],newUsers=[...new Set([lesson.tutor_id,lesson.student_id])]
-    const oldSignature=previous?reminderSignature(previous):null,newSignature=reminderSignature(lesson)
-    if(previous&&oldSignature!==newSignature)run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind='reminder' AND status IN ('pending','sending')",lesson.id)
-    if(lesson.status==='cancelled'){
-      run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE lesson_id=? AND kind IN ('created','updated','reminder') AND status IN ('pending','sending')",lesson.id)
-      if(!skipEventNotification)for(const userId of oldUsers)queueLessonMessage(previous,userId,'cancelled')
-      return
-    }
-    const fields=['title','start','end','tutor_id','student_id','status','lesson_type','lesson_subject','reminder_minutes']
-    const eventChanged=!previous||fields.some(key=>(previous[key]??null)!==(lesson[key]??null))
-    if(eventChanged&&!skipEventNotification){
-      run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind IN ('created','updated') AND status IN ('pending','sending')",lesson.id)
-      if(!previous){for(const userId of newUsers)queueLessonMessage(lesson,userId,'created')}
-      else{
-        const oldSet=new Set(oldUsers),newSet=new Set(newUsers)
-        for(const userId of oldUsers)if(!newSet.has(userId))queueLessonMessage(previous,userId,'cancelled')
-        for(const userId of newUsers)queueLessonMessage(lesson,userId,oldSet.has(userId)?'updated':'created')
+  const ownerId = get("SELECT id FROM users WHERE role='admin' ORDER BY rowid LIMIT 1")?.id
+  run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role<>'admin')")
+  if (ownerId && get("SELECT name FROM sqlite_master WHERE type='table' AND name='lessons'") && !get("SELECT name FROM app_migrations WHERE name='legacy-lessons-to-calendar-v1'")) {
+    tx(() => {
+      const legacy = all("SELECT id,title,start,end,color,status FROM lessons WHERE status NOT IN ('cancelled','no_show') ORDER BY start")
+      if (legacy.length) {
+        const archive = createCalendarRow(ownerId, 'Импортированные события', palette[6], 'UTC')
+        for (const row of legacy) {
+          const start = String(row.start), end = String(row.end)
+          if (!Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end)) || start >= end) continue
+          const stamp = now()
+          const title = typeof row.title === 'string' && row.title.trim() ? row.title.trim().slice(0, 200) : 'Событие'
+          run("INSERT OR IGNORE INTO events(id,calendar_id,user_id,title,description,location,start,end,all_day,color,timezone,revision,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,'UTC',1,'legacy',?,?)",
+            'legacy-' + row.id, archive.id, ownerId, title, 'Перенесено из предыдущей версии календаря', '', new Date(start).toISOString(), new Date(end).toISOString(), /^#[0-9a-f]{6}$/i.test(row.color || '') ? row.color : archive.color, stamp, stamp)
+        }
       }
-    }
-    if(!previous||oldSignature!==newSignature){
-      for(const userId of newUsers){const link=get('SELECT timezone,connected_at FROM telegram_links WHERE user_id=?',userId);if(link)queueReminder(lesson,userId,link)}
-    }
-  }
-  async function telegramCall(method,payload){
-    if(!telegramConfigured)throw new Error('Telegram не настроен')
-    const response=await telegramFetch('https://api.telegram.org/bot'+telegramBotToken+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)})
-    const result=await response.json().catch(()=>null)
-    if(!response.ok||!result?.ok)throw Object.assign(new Error(result?.description||'Ошибка Telegram API'),{status:result?.error_code||response.status,retryAfter:result?.parameters?.retry_after})
-    return result.result
-  }
-  function processTelegramUpdate(update){
-    const updateId=update?.update_id
-    if(!Number.isSafeInteger(updateId)||updateId<0)return null
-    const message=update.message,chatId=String(message?.chat?.id??'')
-    return tx(()=>{
-      run('DELETE FROM telegram_updates WHERE received_at<?',new Date(Date.now()-7*86400000).toISOString())
-      const inserted=run('INSERT OR IGNORE INTO telegram_updates(update_id,received_at) VALUES(?,?)',updateId,new Date().toISOString())
-      if(!inserted.changes)return null
-      if(!message||!chatId||! /^-?\d{1,20}$/.test(chatId)||!Number.isSafeInteger(Number(chatId))||message.from?.is_bot)return null
-      if(message.chat.type!=='private')return {chatId,text:'Для подключения откройте личный чат с ботом и повторите команду.'}
-      const command=String(message.text||'').trim(),start=command.match(/^\/start(?:@[A-Za-z0-9_]+)?(?:\s+([A-Za-z0-9_-]{20,64}))?$/i)
-      if(start){
-        const payload=start[1]
-        if(!payload)return {chatId,text:'Чтобы подключить уведомления, создайте ссылку в разделе «Мой профиль» календаря и откройте её в Telegram.'}
-        const pending=get('SELECT user_id,timezone FROM telegram_link_tokens WHERE hash=? AND used=0 AND expires>?',hash(payload),Date.now())
-        if(!pending)return {chatId,text:'Ссылка недействительна или устарела. Создайте новую ссылку в профиле календаря.'}
-        const bound=get('SELECT user_id FROM telegram_links WHERE chat_id=?',chatId)
-        if(bound&&bound.user_id!==pending.user_id)return {chatId,text:'Этот Telegram уже подключён к другому аккаунту календаря.'}
-        const owner=get('SELECT name FROM users WHERE id=? AND archived=0',pending.user_id)
-        if(!owner)return {chatId,text:'Аккаунт календаря больше недоступен. Создайте новую ссылку.'}
-        const claimed=run('UPDATE telegram_link_tokens SET used=1 WHERE hash=? AND used=0 AND expires>?',hash(payload),Date.now())
-        if(!claimed.changes)return {chatId,text:'Ссылка уже использована. Создайте новую ссылку в профиле календаря.'}
-        const connectedAt=new Date().toISOString(),username=typeof message.from?.username==='string'?message.from.username.slice(0,64):''
-        run('DELETE FROM telegram_links WHERE user_id=?',pending.user_id)
-        run("UPDATE telegram_outbox SET status='cancelled' WHERE user_id=? AND status IN ('pending','sending')",pending.user_id)
-        run('INSERT INTO telegram_links(user_id,chat_id,username,timezone,connected_at) VALUES(?,?,?,?,?)',pending.user_id,chatId,username,pending.timezone||'UTC',connectedAt)
-        scheduleUserReminders(pending.user_id)
-        return {chatId,text:'Готово, '+owner.name+'! Telegram подключён. Теперь сюда будут приходить уведомления о занятиях и выбранные напоминания. Отключить их можно в профиле календаря или командой /stop.'}
-      }
-      if(/^\/(?:stop|unlink)(?:@[A-Za-z0-9_]+)?$/i.test(command)){
-        const link=get('SELECT user_id FROM telegram_links WHERE chat_id=?',chatId)
-        if(!link)return {chatId,text:'Этот Telegram не подключён к календарю.'}
-        run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE user_id=? AND status IN ('pending','sending')",link.user_id)
-        run('DELETE FROM telegram_links WHERE user_id=?',link.user_id)
-        run('DELETE FROM telegram_link_tokens WHERE user_id=?',link.user_id)
-        return {chatId,text:'Уведомления отключены. Чтобы подключить их снова, создайте новую ссылку в профиле календаря.'}
-      }
-      if(/^\/help(?:@[A-Za-z0-9_]+)?$/i.test(command))return {chatId,text:'Я отправляю уведомления о создании, переносе и отмене занятий, а также напоминания перед началом. Подключение и настройка напоминаний доступны в профиле календаря. Для отключения отправьте /stop.'}
-      return null
+      run('INSERT INTO app_migrations(name,applied_at) VALUES(?,?)', 'legacy-lessons-to-calendar-v1', now())
     })
   }
-  let telegramDraining=false,closeRequested=false,databaseClosed=false,telegramTimer=null
-  const closeDatabase=()=>{if(!databaseClosed){databaseClosed=true;db.close()}}
-  async function drainTelegramOutbox(){
-    if(!telegramConfigured||telegramDraining)return 0
-    telegramDraining=true
-    try{
-      const now=new Date().toISOString(),lease=new Date(Date.now()+60000).toISOString()
-      const jobs=tx(()=>{
-        const due=all("SELECT o.*,l.chat_id,l.timezone FROM telegram_outbox o LEFT JOIN telegram_links l ON l.user_id=o.user_id WHERE (o.status='pending' AND o.next_attempt<=?) OR (o.status='sending' AND o.lease_until<=?) ORDER BY o.scheduled_at LIMIT 25",now,now),claimed=[]
-        for(const row of due){
-          if(!row.chat_id){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",row.id);continue}
-          const result=run("UPDATE telegram_outbox SET status='sending',attempts=attempts+1,lease_until=? WHERE id=? AND ((status='pending' AND next_attempt<=?) OR (status='sending' AND lease_until<=?))",lease,row.id,now,now)
-          if(result.changes)claimed.push({...row,attempts:row.attempts+1})
-        }
-        run("DELETE FROM telegram_outbox WHERE status IN ('sent','failed','cancelled') AND created_at<?",new Date(Date.now()-90*86400000).toISOString())
-        run('DELETE FROM telegram_link_tokens WHERE expires<?',Date.now())
-        return claimed
+
+  function assertOrigin(req) {
+    const expected = publicOrigin || ((secure ? 'https://' : 'http://') + req.headers.host)
+    if (req.headers['x-calendar-client'] !== '1' || req.headers.origin !== expected) fail(403, 'Недопустимый источник запроса')
+  }
+  function ownedCalendar(userId, calendarId) {
+    const calendar = get('SELECT * FROM calendars WHERE id=? AND user_id=? AND archived=0', calendarId, userId)
+    if (!calendar) fail(404, 'Календарь не найден')
+    return calendar
+  }
+  function eventView(event) {
+    return event ? { ...event, all_day: !!event.all_day } : null
+  }
+  function eventById(userId, id) {
+    const event = get('SELECT e.*,c.name AS calendar_name,c.color AS calendar_color FROM events e JOIN calendars c ON c.id=e.calendar_id WHERE e.id=? AND e.user_id=?', id, userId)
+    if (!event) fail(404, 'Событие не найдено')
+    return eventView(event)
+  }
+  function validateEvent(input, userId, previous = null) {
+    const data = { ...(previous || {}), ...(input || {}) }
+    const calendar = ownedCalendar(userId, clean(data.calendar_id, 80))
+    const allDay = data.all_day === true || data.all_day === 1 || data.all_day === '1'
+    const start = allDay ? dateOnly(data.start) : instant(data.start)
+    const end = allDay ? dateOnly(data.end) : instant(data.end)
+    if (start >= end) fail(400, 'Окончание должно быть позже начала')
+    const span = allDay ? (Date.parse(end + 'T00:00:00Z') - Date.parse(start + 'T00:00:00Z')) : (Date.parse(end) - Date.parse(start))
+    if (span > 366 * 86400000) fail(400, 'Событие не может длиться больше года')
+    return {
+      calendar_id: calendar.id,
+      title: clean(data.title, 200),
+      description: clean(data.description || '', 5000, true),
+      location: clean(data.location || '', 300, true),
+      start, end, all_day: allDay ? 1 : 0,
+      color: data.color ? validColor(data.color) : calendar.color,
+      timezone: timezone(data.timezone || calendar.timezone)
+    }
+  }
+  function insertEvent(userId, input, id = randomUUID()) {
+    const data = validateEvent(input, userId)
+    const stamp = now()
+    run('INSERT INTO events(id,calendar_id,user_id,title,description,location,start,end,all_day,color,timezone,revision,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,1,\'local\',?,?)',
+      id, data.calendar_id, userId, data.title, data.description, data.location, data.start, data.end, data.all_day, data.color, data.timezone, stamp, stamp)
+    return eventById(userId, id)
+  }
+  function updateEvent(userId, id, input, baseRevision) {
+    const previous = get('SELECT * FROM events WHERE id=? AND user_id=? AND deleted_at IS NULL', id, userId)
+    if (!previous) fail(404, 'Событие не найдено')
+    if (!Number.isSafeInteger(baseRevision) || baseRevision !== previous.revision) fail(409, 'Событие изменилось на сервере. Обновите календарь')
+    const data = validateEvent(input, userId, previous)
+    if (previous.google_event_id && data.calendar_id !== previous.calendar_id) {
+      fail(409, 'Это событие связано с Google Calendar. Переместите его в Google Calendar и выполните синхронизацию')
+    }
+    const stamp = now()
+    run("UPDATE events SET calendar_id=?,title=?,description=?,location=?,start=?,end=?,all_day=?,color=?,timezone=?,revision=revision+1,source='local',updated_at=? WHERE id=? AND user_id=?",
+      data.calendar_id, data.title, data.description, data.location, data.start, data.end, data.all_day, data.color, data.timezone, stamp, id, userId)
+    return eventById(userId, id)
+  }
+  function deleteEvent(userId, id, baseRevision) {
+    const previous = get('SELECT * FROM events WHERE id=? AND user_id=? AND deleted_at IS NULL', id, userId)
+    if (!previous) {
+      const deleted = get('SELECT id,deleted_at FROM events WHERE id=? AND user_id=?', id, userId)
+      if (deleted?.deleted_at) return { id, deleted_at: deleted.deleted_at }
+      fail(404, 'Событие не найдено')
+    }
+    if (!Number.isSafeInteger(baseRevision) || baseRevision !== previous.revision) fail(409, 'Событие изменилось на сервере. Обновите календарь')
+    const stamp = now()
+    run("UPDATE events SET deleted_at=?,revision=revision+1,source='local',updated_at=? WHERE id=? AND user_id=?", stamp, stamp, id, userId)
+    return { id, deleted_at: stamp }
+  }
+  function applyMutation(userId, change) {
+    if (!change || typeof change !== 'object' || !['create', 'update', 'delete'].includes(change.op)) fail(400, 'Некорректное офлайн-изменение')
+    const mutationId = clean(change.mutation_id, 100)
+    const previousReceipt = get('SELECT result_json FROM mutations WHERE id=? AND user_id=?', mutationId, userId)
+    if (previousReceipt) return JSON.parse(previousReceipt.result_json)
+    const result = tx(() => {
+      const receipt = get('SELECT result_json FROM mutations WHERE id=? AND user_id=?', mutationId, userId)
+      if (receipt) return JSON.parse(receipt.result_json)
+      let value
+      if (change.op === 'create') {
+        const data = change.event || {}
+        const id = clean(data.id || change.event_id, 80)
+        const existing = get('SELECT id FROM events WHERE id=? AND user_id=?', id, userId)
+        value = existing ? eventById(userId, id) : insertEvent(userId, data, id)
+      } else if (change.op === 'update') {
+        value = updateEvent(userId, clean(change.event_id, 80), change.event || {}, change.base_revision)
+      } else {
+        value = deleteEvent(userId, clean(change.event_id, 80), change.base_revision)
+      }
+      const response = { ok: true, mutation_id: mutationId, op: change.op, event: change.op === 'delete' ? null : value, deleted: change.op === 'delete' ? value : null }
+      run('INSERT INTO mutations(id,user_id,result_json,created_at) VALUES(?,?,?,?)', mutationId, userId, JSON.stringify(response), now())
+      return response
+    })
+    return result
+  }
+  const googleUrl = path => 'https://www.googleapis.com/calendar/v3' + path
+  async function googleAccessToken(userId) {
+    if (!googleConfigured) fail(503, 'Сначала настройте Google OAuth на сервере')
+    const row = get('SELECT tokens FROM google_connections WHERE user_id=?', userId)
+    if (!row) fail(409, 'Сначала подключите Google Calendar')
+    const tokens = decrypt(row.tokens)
+    if (tokens.access_token && Number(tokens.expires_at) > Date.now() + 60000) return tokens.access_token
+    if (!tokens.refresh_token) fail(401, 'Google не выдал refresh token. Переподключите аккаунт')
+    const response = await fetchImpl('https://oauth2.googleapis.com/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: googleClientId, client_secret: googleClientSecret, refresh_token: tokens.refresh_token, grant_type: 'refresh_token' })
+    })
+    const refreshed = await response.json().catch(() => ({}))
+    if (!response.ok || !refreshed.access_token) fail(502, 'Не удалось обновить Google-токен')
+    const next = { ...tokens, ...refreshed, refresh_token: refreshed.refresh_token || tokens.refresh_token, expires_at: Date.now() + Number(refreshed.expires_in || 3600) * 1000 }
+    run('UPDATE google_connections SET tokens=? WHERE user_id=?', encrypt(next), userId)
+    return next.access_token
+  }
+  async function googleRequest(userId, path, options = {}) {
+    const access = await googleAccessToken(userId)
+    const response = await fetchImpl(googleUrl(path), {
+      ...options,
+      headers: { Authorization: 'Bearer ' + access, ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) }
+    })
+    if (response.status === 204) return null
+    const result = await response.json().catch(() => ({}))
+    if (!response.ok) throw Object.assign(new Error(result.error?.message || 'Ошибка Google Calendar API'), { status: response.status })
+    return result
+  }
+  async function googleCalendars(userId) {
+    const items = []
+    let pageToken = ''
+    do {
+      const params = new URLSearchParams({ maxResults: '250' })
+      if (pageToken) params.set('pageToken', pageToken)
+      const result = await googleRequest(userId, '/users/me/calendarList?' + params.toString())
+      items.push(...(result.items || []))
+      pageToken = result.nextPageToken || ''
+    } while (pageToken)
+    return items.map(item => ({
+      id: item.id, summary: item.summary || item.id, timeZone: item.timeZone || 'UTC',
+      accessRole: item.accessRole || 'reader', primary: !!item.primary
+    }))
+  }
+  function googleEventBody(event) {
+    const start = event.all_day ? { date: event.start } : { dateTime: event.start, timeZone: event.timezone }
+    const end = event.all_day ? { date: event.end } : { dateTime: event.end, timeZone: event.timezone }
+    return { summary: event.title, description: event.description || '', location: event.location || '', start, end }
+  }
+  async function listGoogleEvents(userId, calendarId) {
+    const min = new Date(Date.now() - 180 * 86400000).toISOString()
+    const max = new Date(Date.now() + 730 * 86400000).toISOString()
+    const items = []
+    let pageToken = ''
+    do {
+      const params = new URLSearchParams({ singleEvents: 'true', showDeleted: 'true', orderBy: 'startTime', maxResults: '2500', timeMin: min, timeMax: max })
+      if (pageToken) params.set('pageToken', pageToken)
+      const page = await googleRequest(userId, '/calendars/' + encodeURIComponent(calendarId) + '/events?' + params.toString())
+      items.push(...(page.items || []))
+      pageToken = page.nextPageToken || ''
+    } while (pageToken)
+    return items
+  }
+  function googleEventData(remote, calendar) {
+    const allDay = !!remote.start?.date
+    return {
+      title: clean(remote.summary || 'Без названия', 200),
+      description: clean(remote.description || '', 5000, true),
+      location: clean(remote.location || '', 300, true),
+      start: allDay ? dateOnly(remote.start.date) : instant(remote.start.dateTime),
+      end: allDay ? dateOnly(remote.end.date) : instant(remote.end.dateTime),
+      all_day: allDay ? 1 : 0,
+      color: calendar.color,
+      timezone: timezone(remote.start?.timeZone || calendar.timezone)
+    }
+  }
+  async function pushGoogleEvent(userId, link, event) {
+    const calendarPath = '/calendars/' + encodeURIComponent(link.google_calendar_id) + '/events'
+    const googleId = createHash('sha256').update('calendar-ops:' + event.id).digest('hex')
+    let result
+    try {
+      result = await googleRequest(userId, calendarPath, {
+        method: 'POST', body: JSON.stringify({ ...googleEventBody(event), id: googleId })
       })
-      let sent=0
-      for(const job of jobs){
-        const link=get('SELECT chat_id FROM telegram_links WHERE user_id=?',job.user_id)
-        if(!link||link.chat_id!==job.chat_id){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",job.id);continue}
-        let reminderLesson=null
-        if(job.kind==='reminder'){
-          const lesson=get('SELECT * FROM lessons WHERE id=?',job.lesson_id)
-          if(!lesson||lesson.status==='cancelled'||lesson.status==='no_show'||reminderSignature(lesson)!==job.lesson_signature){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",job.id);continue}
-          reminderLesson=lesson
-        }
-        try{
-          let message=job.message
-          if(reminderLesson){
-            message=telegramLessonMessage(fullLesson(reminderLesson),job.user_id,'reminder',job.timezone||'UTC')
-            const remaining=Math.max(0,Math.ceil((Date.parse(reminderLesson.start)-Date.now())/60000))
-            message=message.replace(/Начало через \d+ мин\./,'Начало через '+remaining+' мин.')
-          }
-          await telegramCall('sendMessage',{chat_id:Number(job.chat_id),text:message,disable_web_page_preview:true})
-          run("UPDATE telegram_outbox SET status='sent',sent_at=?,lease_until=NULL,last_error=NULL WHERE id=? AND status='sending'",new Date().toISOString(),job.id);sent++
-        }catch(error){
-          const retryable=!error.status||error.status===429||error.status>=500,attempt=job.attempts,delays=[15000,60000,300000,900000,3600000]
-          const retry=retryable&&attempt<5,delay=Math.max(delays[Math.min(attempt-1,delays.length-1)],Number(error.retryAfter||0)*1000)
-          run("UPDATE telegram_outbox SET status=?,next_attempt=?,lease_until=NULL,last_error=? WHERE id=? AND status='sending'",retry?'pending':'failed',new Date(Date.now()+(retry?delay:0)).toISOString(),String(error.message||'Telegram delivery failed').slice(0,500),job.id)
-        }
-      }
-      return sent
-    }finally{telegramDraining=false;if(closeRequested)closeDatabase()}
-  }
-  function saveLesson(account,data,id,seriesId=null,skipEventNotification=false) {
-    if(!['admin','tutor'].includes(account.role)) fail(403,'Недостаточно прав')
-    return tx(()=>{
-      const previous=id?get('SELECT * FROM lessons WHERE id=?',id):null
-      if(id&&(!previous||(account.role==='tutor'&&previous.tutor_id!==account.id))) fail(404,'Занятие не найдено')
-      if(Object.hasOwn(data,'revision')&&(!Number.isSafeInteger(data.revision)||data.revision!==previous?.revision))fail(409,'Занятие уже изменено. Обновите календарь и повторите действие')
-      if(previous?.status==='cancelled'){
-        if(data.status==='cancelled')return lessonView(previous,account)
-        fail(409,'Занятие удалено из расписания')
-      }
-      const input={...previous,...data}
-      const tutor=clean(input.tutor_id ?? (account.role==='tutor'?account.id:undefined)), student=clean(input.student_id)
-      if(account.role==='tutor'&&(tutor!==account.id||!get('SELECT 1 FROM tutor_students WHERE tutor_id=? AND student_id=?',account.id,student))) fail(403,'Ученик не закреплён за вами')
-      const studentSubject=get('SELECT subject FROM users WHERE id=?',student)?.subject
-      const changedStudent=!!previous&&student!==previous.student_id
-      if(changedStudent&&(previous.payment_status==='paid'||previous.receipt_received===1||data.payment_status==='paid'||data.receipt_received===1))fail(409,'Сначала сбросьте оплату и отметку чека у прежнего ученика')
-      const derive=account.role==='tutor'&&(!previous||changedStudent)&&studentSubject&&studentSubject!=='unspecified'
-      if(account.role==='tutor'&&previous&&!changedStudent&&studentSubject&&studentSubject!=='unspecified'&&data.subject!==undefined&&data.subject!==previous.lesson_subject)fail(400,'Предмет занятия уже зафиксирован')
-      if(derive&&data.subject!==undefined&&data.subject!==studentSubject)fail(400,'Предмет определяется карточкой ученика')
-      const lessonSubject=derive?studentSubject:(data.subject??(changedStudent&&studentSubject&&studentSubject!=='unspecified'?studentSubject:previous?.lesson_subject)??(studentSubject==='unspecified'?undefined:studentSubject))
-      if(!previous||changedStudent||data.subject!==undefined||tutor!==previous.tutor_id){
-        if(!languages.includes(lessonSubject)||!JSON.parse(get("SELECT languages FROM users WHERE id=? AND role='tutor' AND archived=0",tutor)?.languages||'[]').includes(lessonSubject))fail(400,'Этот язык не назначен репетитору')
-      }
-      const title=previous&&!changedStudent&&data.subject===undefined?previous.title:labels[lessonSubject]
-      if(account.role!=='admin'&&financialKeys.some(key=>Object.hasOwn(data,key)))fail(403,'Тарифы изменяет только администратор')
-      const defaults=get('SELECT default_price_cents,default_payout_cents FROM users WHERE id=?',tutor)
-      const price=amount(Object.hasOwn(data,'price_cents')?data.price_cents:previous?previous.price_cents:defaults?.default_price_cents??null)
-      const payout=amount(Object.hasOwn(data,'payout_cents')?data.payout_cents:previous?previous.payout_cents:defaults?.default_payout_cents??null)
-      const color=input.color??'auto'
-      if(!['auto','blue','green','amber','rose','violet','teal'].includes(color))fail(400,'Некорректный цвет')
-      const reminderMinutes=Object.hasOwn(data,'reminder_minutes')?data.reminder_minutes:previous?previous.reminder_minutes:15
-      if(reminderMinutes!==null&&(!Number.isSafeInteger(reminderMinutes)||!reminderChoices.includes(reminderMinutes)))fail(400,'Некорректное напоминание')
-      const type=input.lesson_type ?? 'regular', payment=input.payment_status ?? 'unpaid', receipt=input.receipt_received ?? 0
-      if(!['regular','trial'].includes(type)) fail(400,'Некорректный тип занятия')
-      if(!['paid','unpaid'].includes(payment)||![0,1].includes(receipt)) fail(400,'Некорректная отметка оплаты')
-      if(previous&&previous.student_id!==student&&(previous.payment_status==='paid'||previous.receipt_received===1||payment==='paid'||receipt===1)) fail(409,'Сначала сбросьте оплату и отметку чека у прежнего ученика')
-      const start=date(input.start), status=input.status ?? 'confirmed'
-      if(status==='cancelled'&&(!previous||previous.payment_status==='paid'||previous.receipt_received===1||payment==='paid'||receipt===1))fail(409,'Перед удалением администратор должен отдельно снять отметки оплаты и чека после урегулирования платежа')
-      if(account.role==='tutor'&&previous&&((previous.payment_status==='paid'&&payment!=='paid')||(previous.receipt_received===1&&receipt!==1)))fail(403,'Снять отметку оплаты или чека может только администратор')
-      const end=date(input.end ?? (!previous?new Date(Date.parse(start)+60*60000).toISOString():undefined))
-      if(start>=end || Date.parse(end)-Date.parse(start)>86400000) fail(400,'Проверьте длительность')
-      if(!['tentative','confirmed','cancelled'].includes(status)&&status!==previous?.status) fail(400,'Некорректный статус')
-      if(get('SELECT role FROM users WHERE id=? AND archived=0',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=? AND archived=0',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
-      if(status!=='cancelled'&&get("SELECT id FROM lessons WHERE status NOT IN ('cancelled','no_show') AND id!=? AND (tutor_id=? OR student_id=?) AND start<? AND end>?",id||'',tutor,student,end,start)) fail(409,'В это время преподаватель или ученик уже занят')
-      const lessonId=id||randomUUID()
-      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=?,color=?,reminder_minutes=?,revision=revision+1 WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,color,reminderMinutes,id)
-      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents,series_id,color,reminder_minutes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,seriesId,color,reminderMinutes)
-      if(account.role==='admin') run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
-      const lesson=get('SELECT * FROM lessons WHERE id=?',lessonId)
-      run('INSERT INTO audit(actor,action,lesson_id,before,after,created) VALUES(?,?,?,?,?,?)',account.id,id?(status==='cancelled'?'deleted':'updated'):'created',lessonId,previous?JSON.stringify(previous):null,JSON.stringify(lesson),new Date().toISOString())
-      notifyLessonChange(previous,lesson,skipEventNotification)
-      return lessonView(lesson,account)
-    })
-  }
-  // Finite, explicitly dated weekly occurrences: one transaction, including conflicts.
-  function occurrences(data){
-    const repeats=data.repeats??[]
-    if(!Array.isArray(repeats)||repeats.length>51)fail(400,'Не более 52 еженедельных записей')
-    const firstStart=date(data.start),firstEnd=date(data.end??new Date(Date.parse(firstStart)+3600000).toISOString())
-    const rows=[{start:firstStart,end:firstEnd}]
-    for(const entry of repeats){
-      if(!entry||typeof entry!=='object')fail(400,'Некорректное повторение')
-      const start=date(entry.start),end=date(entry.end),delta=Date.parse(start)-Date.parse(rows.at(-1).start)
-      if(Math.abs(delta-7*86400000)>2*3600000||Math.abs((Date.parse(end)-Date.parse(start))-(Date.parse(firstEnd)-Date.parse(firstStart)))>2*3600000)fail(400,'Повторение должно быть еженедельным')
-      rows.push({start,end})
+    } catch (error) {
+      // A retry after a network timeout may find that Google already created this deterministic ID.
+      if (error.status !== 409) throw error
+      result = await googleRequest(userId, calendarPath + '/' + encodeURIComponent(googleId))
     }
-    return rows
+    run("UPDATE events SET google_event_id=?,google_etag=?,google_updated_at=?,google_synced_at=?,source='google' WHERE id=? AND user_id=?",
+      result.id, result.etag || null, result.updated || now(), now(), event.id, userId)
   }
-  async function handle(req,res) {
-    const url=new URL(req.url,'http://localhost'), path=url.pathname
-    res.setHeader('X-Content-Type-Options','nosniff')
-    res.setHeader('Referrer-Policy','no-referrer')
-    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; worker-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
-    if(!path.startsWith('/api/')) {
-      if(!['GET','HEAD'].includes(req.method)) fail(405,'Метод недоступен')
-      const root=resolve(staticDir)
-      const file=resolve(root,'.'+(path==='/'||path==='/embed'||path==='/calendar'||path==='/schedule'?'/index.html':decodeURIComponent(path)))
-      if(!file.startsWith(root+sep)) fail(404,'Не найдено')
+  async function patchGoogleEvent(userId, link, event, remote) {
+    const result = await googleRequest(userId, '/calendars/' + encodeURIComponent(link.google_calendar_id) + '/events/' + encodeURIComponent(event.google_event_id), {
+      method: 'PATCH', headers: remote.etag ? { 'If-Match': remote.etag } : {}, body: JSON.stringify(googleEventBody(event))
+    })
+    run("UPDATE events SET google_etag=?,google_updated_at=?,google_synced_at=?,source='google' WHERE id=? AND user_id=?",
+      result.etag || null, result.updated || now(), now(), event.id, userId)
+  }
+  async function pullGoogleEvent(userId, local, remote, calendar) {
+    const data = googleEventData(remote, calendar), stamp = remote.updated || now()
+    run("UPDATE events SET title=?,description=?,location=?,start=?,end=?,all_day=?,color=?,timezone=?,google_etag=?,google_updated_at=?,google_synced_at=?,source='google',updated_at=?,revision=revision+1 WHERE id=? AND user_id=?",
+      data.title, data.description, data.location, data.start, data.end, data.all_day, data.color, data.timezone,
+      remote.etag || null, stamp, now(), stamp, local.id, userId)
+  }
+  async function syncGoogleLink(userId, link) {
+    const calendar = ownedCalendar(userId, link.local_calendar_id)
+    const remoteEvents = await listGoogleEvents(userId, link.google_calendar_id)
+    const remoteById = new Map(remoteEvents.filter(item => item.id).map(item => [item.id, item]))
+    const localEvents = all('SELECT * FROM events WHERE user_id=? AND calendar_id=? AND start>=? AND start<=?', userId, calendar.id,
+      new Date(Date.now() - 180 * 86400000).toISOString().slice(0, 10), new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10))
+    const localByGoogleId = new Map(localEvents.filter(item => item.google_event_id).map(item => [item.google_event_id, item]))
+    const summary = { imported: 0, pulled: 0, pushed: 0, deleted: 0, conflicts: 0 }
+    for (const local of localEvents) {
+      if (!local.google_event_id) continue
+      const remote = remoteById.get(local.google_event_id)
+      if (local.deleted_at) {
+        if (remote && remote.status !== 'cancelled') await googleRequest(userId, '/calendars/' + encodeURIComponent(link.google_calendar_id) + '/events/' + encodeURIComponent(local.google_event_id), { method: 'DELETE' })
+        continue
+      }
+      if (!remote || remote.status === 'cancelled') {
+        if (remote && remote.updated && local.updated_at > remote.updated) {
+          await pushGoogleEvent(userId, link, eventView(local)); summary.pushed += 1
+        } else {
+          const stamp = now()
+          run('UPDATE events SET deleted_at=?,revision=revision+1,updated_at=? WHERE id=? AND user_id=?', stamp, stamp, local.id, userId)
+          summary.deleted += 1
+        }
+        continue
+      }
+      const remoteUpdated = remote.updated || ''
+      if (local.updated_at > remoteUpdated) {
+        try { await patchGoogleEvent(userId, link, eventView(local), remote); summary.pushed += 1 }
+        catch (error) {
+          if (error.status === 412) { summary.conflicts += 1; continue }
+          throw error
+        }
+      } else if (remoteUpdated > local.updated_at) {
+        await pullGoogleEvent(userId, local, remote, calendar); summary.pulled += 1
+      } else {
+        run('UPDATE events SET google_etag=?,google_updated_at=?,google_synced_at=? WHERE id=? AND user_id=?', remote.etag || local.google_etag, remoteUpdated || local.google_updated_at, now(), local.id, userId)
+      }
+    }
+    for (const remote of remoteEvents) {
+      if (!remote.id || remote.status === 'cancelled' || localByGoogleId.has(remote.id)) continue
+      const data = googleEventData(remote, calendar)
+      const stamp = remote.updated || now(), id = randomUUID()
+      run("INSERT INTO events(id,calendar_id,user_id,title,description,location,start,end,all_day,color,timezone,revision,source,google_event_id,google_etag,google_updated_at,google_synced_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,1,'google',?,?,?,?,?,?)",
+        id, calendar.id, userId, data.title, data.description, data.location, data.start, data.end, data.all_day, data.color, data.timezone,
+        remote.id, remote.etag || null, stamp, now(), stamp, stamp)
+      summary.imported += 1
+    }
+    const unsynced = all('SELECT * FROM events WHERE user_id=? AND calendar_id=? AND google_event_id IS NULL AND deleted_at IS NULL AND start>=? AND start<=?', userId, calendar.id,
+      new Date(Date.now() - 180 * 86400000).toISOString().slice(0, 10), new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10))
+    for (const event of unsynced) { await pushGoogleEvent(userId, link, eventView(event)); summary.pushed += 1 }
+    run('UPDATE google_calendar_links SET last_synced_at=? WHERE id=? AND user_id=?', now(), link.id, userId)
+    return summary
+  }
+
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://localhost'), path = url.pathname, method = req.method
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+    res.setHeader('Permissions-Policy', 'camera=(),microphone=(),geolocation=()')
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com; worker-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
+    if (method === 'GET' && path === '/api/google/callback') {
+      const state = url.searchParams.get('state') || '', code = url.searchParams.get('code') || ''
+      const pending = state && get('SELECT * FROM google_oauth_states WHERE state_hash=? AND expires_at>?', hash(state), Date.now())
+      if (!pending || !code) { res.writeHead(302, { Location: '/?google=error' }); return res.end() }
+      run('DELETE FROM google_oauth_states WHERE state_hash=?', hash(state))
       try {
-        if(!statSync(file).isFile()) fail(404,'Не найдено')
-        res.writeHead(200,{'Content-Type':mime[extname(file)]||'application/octet-stream','Cache-Control':path.startsWith('/assets/')?'public,max-age=31536000,immutable':'no-cache'})
-        return res.end(req.method==='HEAD'?undefined:readFileSync(file))
-      } catch(e) {if(e.status) throw e;fail(404,'Сначала соберите приложение: npm run build')}
+        const response = await fetchImpl('https://oauth2.googleapis.com/token', {
+          method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ code, client_id: googleClientId, client_secret: googleClientSecret, redirect_uri: redirectUri, grant_type: 'authorization_code', code_verifier: pending.verifier })
+        })
+        const tokens = await response.json().catch(() => ({}))
+        if (!response.ok || !tokens.access_token) throw new Error('Не удалось подключить Google Calendar')
+        const previous = get('SELECT tokens FROM google_connections WHERE user_id=?', pending.user_id)
+        const old = previous ? decrypt(previous.tokens) : {}
+        const value = { ...old, ...tokens, refresh_token: tokens.refresh_token || old.refresh_token, expires_at: Date.now() + Number(tokens.expires_in || 3600) * 1000 }
+        if (!value.refresh_token) throw new Error('Google не выдал refresh token. Отключите доступ в Google и подключите аккаунт повторно')
+        run('INSERT INTO google_connections(user_id,tokens,connected_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET tokens=excluded.tokens,connected_at=excluded.connected_at', pending.user_id, encrypt(value), now())
+        res.writeHead(302, { Location: '/?google=connected' }); return res.end()
+      } catch (error) {
+        console.error('Google OAuth callback:', error.message)
+        res.writeHead(302, { Location: '/?google=error' }); return res.end()
+      }
     }
-    const method=req.method
-    if(method==='POST'&&path==='/api/telegram/webhook'){
-      if(!telegramConfigured)fail(503,'Telegram webhook не настроен')
-      const supplied=String(req.headers['x-telegram-bot-api-secret-token']||''),expected=Buffer.from(telegramWebhookSecret),received=Buffer.from(supplied)
-      if(expected.length!==received.length||!timingSafeEqual(expected,received))fail(403,'Недействительный Telegram webhook')
-      const reply=processTelegramUpdate(await body(req))
-      if(reply)try{await telegramCall('sendMessage',{chat_id:Number(reply.chatId),text:reply.text,disable_web_page_preview:true})}catch(error){console.error('Telegram webhook reply failed:',error.message)}
-      return json(res,200,{ok:true})
+    if (!path.startsWith('/api/')) {
+      if (!['GET', 'HEAD'].includes(method)) fail(405, 'Метод недоступен')
+      const root = resolve(staticDir)
+      const target = resolve(root, '.' + (['/', '/calendar', '/schedule'].includes(path) ? '/index.html' : decodeURIComponent(path)))
+      if (!target.startsWith(root + sep)) fail(404, 'Не найдено')
+      try {
+        if (!statSync(target).isFile()) fail(404, 'Не найдено')
+        res.writeHead(200, { 'Content-Type': mime[extname(target)] || 'application/octet-stream', 'Cache-Control': path.startsWith('/assets/') ? 'public,max-age=31536000,immutable' : 'no-cache' })
+        return res.end(method === 'HEAD' ? undefined : readFileSync(target))
+      } catch (error) { if (error.status) throw error; fail(404, 'Сначала соберите приложение: npm run build') }
     }
-    if(!['GET','HEAD'].includes(method)) {
-      const expected=origin||(secure?'https://':'http://')+req.headers.host
-      if(req.headers['x-calendar-client']!=='1'||req.headers.origin!==expected) fail(403,'Недопустимый источник запроса')
-    }
-    if(method==='GET'&&path==='/api/v1/config')return json(res,200,{minPassword})
-    if(method==='POST'&&path==='/api/v1/shared-schedule'){
-      limit(req);const input=await body(req)
-      const grant=get("SELECT student_id FROM student_access WHERE hash=? AND kind='share' AND expires>?",hash(clean(input.code,100)),Date.now())
-      if(!grant)fail(404,'Ссылка недействительна или истекла')
-      const student=get('SELECT id,name FROM users WHERE id=?',grant.student_id)
-      const lessons=all(selectLessons+' WHERE l.student_id=? ORDER BY l.start',student.id).map(({id,title,start,end,status,lesson_type,tutor_name,student_name,subject,color})=>({id,title,start,end,status,lesson_type,tutor_name,student_name,subject,color}))
-      return json(res,200,{student,lessons})
-    }
-    if(method==='POST'&&path==='/api/v1/login'){
-      limit(req);const input=await body(req)
-      const account=get('SELECT * FROM users WHERE username=? AND guest=0 AND archived=0',username(input.username))
-      const ok=validPassword(password(input.password),account?.password||dummyHash)
-      if(!account||!ok) fail(401,'Неверный логин или пароль')
-      return login(req,res,account)
-    }
-    if(method==='POST'&&path==='/api/v1/register'){
-      limit(req);const input=await body(req)
-      const account=tx(()=>{
-        const code=hash(clean(input.code,100)), claim=get("SELECT student_id FROM student_access WHERE hash=? AND kind='claim' AND expires>?",code,Date.now())
-        if(claim){
-          const handle=username(input.username),pass=passwordHash(password(input.password,minPassword))
-          if(get('SELECT id FROM users WHERE username=?',handle))fail(409,'Логин занят')
-          if(!get('SELECT id FROM users WHERE id=? AND guest=1 AND archived=0',claim.student_id))fail(400,'Аккаунт уже активирован')
-          run('UPDATE users SET username=?,password=?,guest=0 WHERE id=?',handle,pass,claim.student_id)
-          run('DELETE FROM student_access WHERE hash=?',code)
-          return get('SELECT * FROM users WHERE id=?',claim.student_id)
+    if (method === 'GET' && path === '/api/v1/config') return json(res, 200, { minPassword: 6, googleConfigured })
+    if (method === 'POST' && path === '/api/v1/public/share') {
+      assertOrigin(req)
+      const data = await body(req), raw = clean(data.token, 100)
+      const share = get('SELECT * FROM calendar_shares WHERE token_hash=? AND (expires_at IS NULL OR expires_at>?)', hash(raw), Date.now())
+      if (!share) fail(404, 'Ссылка недействительна или отозвана')
+      const calendars = all('SELECT c.id,c.name,c.color,c.timezone FROM calendar_share_items i JOIN calendars c ON c.id=i.calendar_id WHERE i.share_id=? AND c.archived=0 ORDER BY c.name', share.id)
+      if (!calendars.length) fail(404, 'В этой ссылке больше нет доступных календарей')
+      const ids = calendars.map(item => item.id)
+      const placeholders = ids.map(() => '?').join(',')
+      const rows = all('SELECT e.*,c.name AS calendar_name,c.color AS calendar_color FROM events e JOIN calendars c ON c.id=e.calendar_id WHERE e.user_id=? AND e.calendar_id IN (' + placeholders + ') AND e.deleted_at IS NULL ORDER BY e.start', share.user_id, ...ids)
+      const events = rows.map(row => {
+        const item = eventView(row)
+        return {
+          id: item.id, calendar_id: item.calendar_id, calendar_name: item.calendar_name,
+          calendar_color: item.calendar_color, title: share.mode === 'busy' ? 'Занято' : item.title,
+          description: share.mode === 'busy' ? '' : item.description,
+          location: share.mode === 'busy' ? '' : item.location,
+          start: item.start, end: item.end, all_day: item.all_day,
+          color: item.color, timezone: item.timezone
         }
-        const invite=get('SELECT * FROM invites WHERE hash=? AND used=0 AND expires>?',code,Date.now())
-        if(!invite) fail(400,'Код недействителен или уже использован')
-        const name=clean(input.name), handle=username(input.username), pass=passwordHash(password(input.password,minPassword))
-        if(get('SELECT id FROM users WHERE username=?',handle)) fail(409,'Логин занят')
-        const id=randomUUID()
-        run('INSERT INTO users(id,username,name,role,password,languages) VALUES(?,?,?,?,?,?)',id,handle,name,invite.role,pass,invite.languages)
-        run('UPDATE invites SET used=1 WHERE hash=?',code)
-        return get('SELECT * FROM users WHERE id=?',id)
       })
-      return login(req,res,account)
+      return json(res, 200, { share: { name: share.name, mode: share.mode }, calendars, events })
     }
-    const account=user(req)
-    if(method==='GET'&&path==='/api/v1/telegram/status'){
-      const link=get('SELECT username,connected_at FROM telegram_links WHERE user_id=?',account.id)
-      return json(res,200,{configured:telegramConfigured,connected:!!link,username:link?.username||'',connected_at:link?.connected_at||null,bot_username:telegramConfigured?botUsername:''})
+    if (method === 'POST' && path === '/api/v1/login') {
+      assertOrigin(req); rateLimit(req)
+      const data = await body(req), handle = username(data.username), pass = password(data.password)
+      const account = get("SELECT * FROM users WHERE username=? AND role='admin'", handle)
+      if (!account || !validPassword(pass, account.password)) fail(401, 'Неверный логин или пароль')
+      return login(req, res, account)
     }
-    if(method==='POST'&&path==='/api/v1/telegram/link'){
-      if(!telegramConfigured)fail(503,'Telegram-бот ещё не настроен на сервере')
-      const data=await body(req),zone=validTimezone(data.timezone??'UTC'),value=token(),expires=Date.now()+15*60000
-      tx(()=>{run('DELETE FROM telegram_link_tokens WHERE user_id=?',account.id);run('INSERT INTO telegram_link_tokens(hash,user_id,expires,used,timezone) VALUES(?,?,?,0,?)',hash(value),account.id,expires,zone)})
-      return json(res,201,{url:'https://t.me/'+botUsername+'?start='+value,bot_username:botUsername,expires_at:new Date(expires).toISOString(),timezone:zone})
+    const account = currentUser(req)
+    if (method !== 'GET' && method !== 'HEAD') assertOrigin(req)
+    if (method === 'GET' && path === '/api/v1/me') return json(res, 200, { user: accountView(account) })
+    if (method === 'PATCH' && path === '/api/v1/me') {
+      const data = await body(req), name = clean(data.name, 120)
+      run('UPDATE users SET name=? WHERE id=?', name, account.id)
+      return json(res, 200, { user: accountView(get('SELECT * FROM users WHERE id=?', account.id)) })
     }
-    if(method==='DELETE'&&path==='/api/v1/telegram/link'){
-      tx(()=>{run('DELETE FROM telegram_link_tokens WHERE user_id=?',account.id);run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE user_id=? AND status IN ('pending','sending')",account.id);run('DELETE FROM telegram_links WHERE user_id=?',account.id)})
-      return json(res,200,{ok:true})
+    if (method === 'POST' && path === '/api/v1/logout') {
+      const raw = sessionToken(req)
+      if (raw) run('DELETE FROM sessions WHERE hash=?', hash(raw))
+      return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) })
     }
-    if(method==='POST'&&path==='/api/v1/logout'){
-      run('DELETE FROM sessions WHERE hash=?',hash(sessionToken(req)));res.setHeader('Set-Cookie',cookie('',0));return json(res,200,{ok:true})
+    if (method === 'GET' && path === '/api/v1/calendars') {
+      return json(res, 200, { calendars: all('SELECT id,name,color,timezone,is_default,created_at,updated_at FROM calendars WHERE user_id=? AND archived=0 ORDER BY is_default DESC,name', account.id) })
     }
-    if(method==='GET'&&path==='/api/v1/me') return json(res,200,{user:account})
-    if(method==='PATCH'&&path==='/api/v1/me'){
-      const data=await body(req),old=get('SELECT name,avatar FROM users WHERE id=?',account.id)
-      const avatar=data.avatar===undefined?old.avatar:data.avatar
-      if(typeof avatar!=='string'||avatar.length>48000||(avatar&&!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(avatar)))fail(400,'Некорректная аватарка')
-      if(avatar){const [prefix,payload]=avatar.split(','),bytes=Buffer.from(payload,'base64');const valid=prefix.includes('/jpeg')?bytes[0]===255&&bytes[1]===216:prefix.includes('/png')?bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')):bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';if(!valid)fail(400,'Некорректное изображение')}
-      run('UPDATE users SET name=?,avatar=? WHERE id=?',data.name===undefined?old.name:clean(data.name),avatar,account.id)
-      return json(res,200,{user:accountView(get('SELECT * FROM users WHERE id=?',account.id))})
+    if (method === 'POST' && path === '/api/v1/calendars') {
+      const data = await body(req), name = clean(data.name, 80), color = validColor(data.color), zone = timezone(data.timezone || 'UTC')
+      const calendar = createCalendarRow(account.id, name, color, zone)
+      return json(res, 201, { calendar })
     }
-    const archive=path.match(/^\/api\/v1\/(students|tutors)\/([a-f0-9-]{36})$/)
-    if(method==='DELETE'&&archive){
-      admin(account);const role=archive[1]==='students'?'student':'tutor',id=archive[2]
-      tx(()=>{
-        if(!get('SELECT id FROM users WHERE id=? AND role=? AND archived=0',id,role))fail(404,'Участник не найден')
-        if(get("SELECT id FROM lessons WHERE (student_id=? OR tutor_id=?) AND status NOT IN ('cancelled','no_show') AND end>?",id,id,new Date().toISOString()))fail(409,'Сначала перенесите или удалите будущие занятия участника')
-        run('UPDATE users SET archived=1 WHERE id=?',id);run('DELETE FROM sessions WHERE user_id=?',id);run('DELETE FROM student_access WHERE student_id=?',id);run('DELETE FROM telegram_link_tokens WHERE user_id=?',id);run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE user_id=? AND status IN ('pending','sending')",id);run('DELETE FROM telegram_links WHERE user_id=?',id)
-      })
-      return json(res,200,{ok:true})
+    const calendarMatch = path.match(/^\/api\/v1\/calendars\/([a-f0-9-]{36})$/)
+    if (calendarMatch && method === 'PATCH') {
+      const data = await body(req), previous = ownedCalendar(account.id, calendarMatch[1])
+      const name = data.name === undefined ? previous.name : clean(data.name, 80)
+      const color = data.color === undefined ? previous.color : validColor(data.color)
+      const zone = data.timezone === undefined ? previous.timezone : timezone(data.timezone)
+      run('UPDATE calendars SET name=?,color=?,timezone=?,updated_at=? WHERE id=? AND user_id=?', name, color, zone, now(), previous.id, account.id)
+      return json(res, 200, { calendar: get('SELECT id,name,color,timezone,is_default,created_at,updated_at FROM calendars WHERE id=?', previous.id) })
     }
-    const roster=(where='',...args)=>all("SELECT u.id,u.name,u.role,u.guest,u.subject,u.description,u.avatar FROM users u WHERE u.role='student' AND u.archived=0 "+where+" ORDER BY u.name",...args).map(u=>({...u,tutors:all("SELECT t.id,t.name FROM users t JOIN tutor_students ts ON t.id=ts.tutor_id WHERE ts.student_id=? AND t.archived=0"+(account.role==='tutor'?' AND t.id=?':'')+" ORDER BY t.name",u.id,...(account.role==='tutor'?[account.id]:[]))}))
-    if(method==='GET'&&path==='/api/v1/users'){
-      admin(account);return json(res,200,{users:all("SELECT id,username,name,role,guest,languages,default_price_cents,default_payout_cents,avatar FROM users WHERE role!='student' AND archived=0 ORDER BY name").map(withLanguages).concat(roster())})
+    if (calendarMatch && method === 'DELETE') {
+      const previous = ownedCalendar(account.id, calendarMatch[1])
+      if (all('SELECT id FROM calendars WHERE user_id=? AND archived=0', account.id).length <= 1) fail(409, 'Оставьте хотя бы один календарь')
+      run('UPDATE calendars SET archived=1,updated_at=? WHERE id=? AND user_id=?', now(), previous.id, account.id)
+      run('DELETE FROM calendar_share_items WHERE calendar_id=?', previous.id)
+      run('UPDATE google_calendar_links SET enabled=0 WHERE local_calendar_id=?', previous.id)
+      return json(res, 200, { ok: true })
     }
-    if(method==='GET'&&path==='/api/v1/students'){
-      if(account.role==='student') fail(403,'Недостаточно прав')
-      const students=account.role==='admin'?roster():roster('AND EXISTS (SELECT 1 FROM tutor_students ts WHERE ts.student_id=u.id AND ts.tutor_id=?)',account.id)
-      return json(res,200,{students})
+    if (method === 'GET' && path === '/api/v1/events') {
+      const events = all('SELECT e.*,c.name AS calendar_name,c.color AS calendar_color FROM events e JOIN calendars c ON c.id=e.calendar_id WHERE e.user_id=? AND e.deleted_at IS NULL AND c.archived=0 ORDER BY e.start', account.id).map(eventView)
+      return json(res, 200, { events })
     }
-    if(method==='GET'&&path==='/api/v1/students/available'){
-      admin(account)
-      return json(res,200,{students:roster('AND NOT EXISTS (SELECT 1 FROM tutor_students ts WHERE ts.student_id=u.id)')})
+    if (method === 'POST' && path === '/api/v1/events') {
+      const data = await body(req), event = insertEvent(account.id, data, data.id || randomUUID())
+      return json(res, 201, { event })
     }
-    const studentMatch=path.match(/^\/api\/v1\/students\/([a-f0-9-]{36})$/)
-    if(method==='PATCH'&&studentMatch){
-      admin(account);const data=await body(req)
-      if(!get("SELECT id FROM users WHERE id=? AND role='student' AND archived=0",studentMatch[1]))fail(404,'Ученик не найден')
-      const old=get('SELECT subject,description FROM users WHERE id=?',studentMatch[1])
-      run('UPDATE users SET subject=?,description=? WHERE id=?',data.subject===undefined?old.subject:subject(data.subject),data.description===undefined?old.description:description(data.description),studentMatch[1])
-      return json(res,200,{ok:true})
+    if (method === 'POST' && path === '/api/v1/events/batch') {
+      const data = await body(req)
+      if (!Array.isArray(data.events) || !data.events.length || data.events.length > 52) fail(400, 'Можно создать от 1 до 52 событий за раз')
+      const events = tx(() => data.events.map(item => insertEvent(account.id, item, item.id || randomUUID())))
+      return json(res, 201, { events })
     }
-    if(method==='POST'&&path==='/api/v1/students'){
-      admin(account)
-      const data=await body(req),name=clean(data.name),tutor=data.tutor_id==null||data.tutor_id===''?null:clean(data.tutor_id),language=subject(data.subject??'unspecified'),notes=description(data.description??'')
-      const student=tx(()=>{
-        if(tutor&&get('SELECT role FROM users WHERE id=? AND archived=0',tutor)?.role!=='tutor')fail(400,'Выберите репетитора')
-        const id=randomUUID()
-        run('INSERT INTO users(id,username,name,role,password,guest,subject,description) VALUES(?,?,?,?,?,1,?,?)',id,'guest-'+id,name,'student',passwordHash(token()),language,notes)
-        if(tutor)run('INSERT INTO tutor_students VALUES(?,?)',tutor,id)
-        return get('SELECT id,name,role,guest,subject,description FROM users WHERE id=?',id)
-      })
-      return json(res,201,{student})
+    const eventMatch = path.match(/^\/api\/v1\/events\/([a-f0-9-]{36}|legacy-[a-f0-9-]+)$/)
+    if (eventMatch && method === 'PATCH') {
+      const data = await body(req)
+      const revision = Number(req.headers['if-match'] || data.revision)
+      return json(res, 200, { event: updateEvent(account.id, eventMatch[1], data, revision) })
     }
-    const accessMatch=path.match(/^\/api\/v1\/students\/([a-f0-9-]{36})\/access$/)
-    if(accessMatch&&['POST','DELETE'].includes(method)){
-      admin(account)
-      const student=get("SELECT id,guest FROM users WHERE id=? AND role='student' AND archived=0",accessMatch[1])
-      if(!student)fail(404,'Ученик не найден')
-      const {kind}=await body(req)
-      if(!['claim','share'].includes(kind))fail(400,'Некорректный вид доступа')
-      if(method==='DELETE'){run('DELETE FROM student_access WHERE student_id=? AND kind=?',student.id,kind);return json(res,200,{ok:true})}
-      if(kind==='claim'&&!student.guest)fail(409,'Аккаунт уже активирован')
-      const expires=Date.now()+(kind==='claim'?7:30)*86400000
-      const code=tx(()=>{const value=kind==='claim'?freshCode():token();run('DELETE FROM student_access WHERE student_id=? AND kind=?',student.id,kind);run('INSERT INTO student_access VALUES(?,?,?,?)',hash(value),student.id,kind,expires);return value})
-      return json(res,201,{code,expires:new Date(expires).toISOString()})
+    if (eventMatch && method === 'DELETE') {
+      const revision = Number(req.headers['if-match'] || url.searchParams.get('revision'))
+      return json(res, 200, { deleted: deleteEvent(account.id, eventMatch[1], revision) })
     }
-    if(method==='POST'&&path==='/api/v1/assignments'){
-      admin(account)
-      const data=await body(req),tutor=clean(data.tutor_id),student=clean(data.student_id)
-      tx(()=>{
-        if(get('SELECT role FROM users WHERE id=? AND archived=0',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=? AND archived=0',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
-        run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
-      })
-      return json(res,201,{ok:true})
-    }
-    const tutorMatch=path.match(/^\/api\/v1\/tutors\/([a-f0-9-]{36})$/)
-    if(method==='PATCH'&&tutorMatch){
-      admin(account);const data=await body(req)
-      if(!get("SELECT id FROM users WHERE id=? AND role='tutor' AND archived=0",tutorMatch[1]))fail(404,'Репетитор не найден')
-      const old=get('SELECT languages,default_price_cents,default_payout_cents FROM users WHERE id=?',tutorMatch[1])
-      run('UPDATE users SET languages=?,default_price_cents=?,default_payout_cents=? WHERE id=?',data.languages===undefined?old.languages:JSON.stringify(tutorLanguages(data.languages)),data.default_price_cents===undefined?old.default_price_cents:amount(data.default_price_cents),data.default_payout_cents===undefined?old.default_payout_cents:amount(data.default_payout_cents),tutorMatch[1])
-      return json(res,200,{ok:true})
-    }
-    if(method==='POST'&&path==='/api/v1/invites'){
-      admin(account);const {role,languages:requested}=await body(req)
-      if(!['tutor','student'].includes(role)) fail(400,'Некорректная роль')
-      const expires=Date.now()+7*86400000
-      const code=tx(()=>{const value=freshCode();run('INSERT INTO invites(hash,role,expires,languages) VALUES(?,?,?,?)',hash(value),role,expires,JSON.stringify(role==='tutor'?tutorLanguages(requested):[]));return value})
-      return json(res,201,{code,expires:new Date(expires).toISOString(),role})
-    }
-    if(method==='GET'&&path==='/api/v1/availability'){
-      const slots=account.role==='admin'?all('SELECT a.* FROM availability a JOIN users u ON u.id=a.tutor_id WHERE u.archived=0 ORDER BY a.start'):all('SELECT * FROM availability WHERE tutor_id=? ORDER BY start',account.id)
-      const busy=account.role==='admin'?all("SELECT tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show') UNION ALL SELECT student_id AS tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show')"):all("SELECT ? AS tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show') AND (tutor_id=? OR student_id=?)",account.id,account.id,account.id)
-      return json(res,200,{slots,free:subtractBusy(slots.filter(s=>s.kind==='open'),busy.concat(slots.filter(s=>s.kind==='blocked')))})
-    }
-    const slotMatch=path.match(/^\/api\/v1\/availability\/([a-f0-9-]{36})$/)
-    if((method==='POST'&&path==='/api/v1/availability')||(slotMatch&&['PATCH','DELETE'].includes(method))){
-      if(!['tutor','student'].includes(account.role))fail(403,'Свободное время меняет только его владелец')
-      const data=method==='DELETE'?{}:await body(req)
-      const result=tx(()=>{
-        const id=slotMatch?.[1], previous=id?get('SELECT * FROM availability WHERE id=? AND tutor_id=?',id,account.id):null
-        if(id&&!previous)fail(404,'Интервал не найден')
-        if(method==='DELETE'){
-          if(url.searchParams.get('scope')==='future'&&previous.series_id)run('DELETE FROM availability WHERE tutor_id=? AND series_id=? AND start>=?',account.id,previous.series_id,previous.start)
-          else run('DELETE FROM availability WHERE id=?',id)
-          return {ok:true}
+    if (method === 'POST' && path === '/api/v1/sync') {
+      const data = await body(req)
+      if (!Array.isArray(data.changes) || data.changes.length > 100) fail(400, 'Некорректная очередь изменений')
+      const results = []
+      for (const change of data.changes) {
+        try { results.push(applyMutation(account.id, change)) }
+        catch (error) {
+          if (error.status === 409) {
+            const current = change.event_id ? get('SELECT e.*,c.name AS calendar_name,c.color AS calendar_color FROM events e JOIN calendars c ON c.id=e.calendar_id WHERE e.id=? AND e.user_id=? AND e.deleted_at IS NULL', change.event_id, account.id) : null
+            results.push({ ok: false, conflict: true, mutation_id: change.mutation_id, current: eventView(current), message: error.message })
+          } else results.push({ ok: false, mutation_id: change?.mutation_id, message: error.message || 'Ошибка синхронизации' })
         }
-        const kind=data.kind??previous?.kind??'open'
-        if(!['open','blocked'].includes(kind))fail(400,'Некорректный вид интервала')
-        const rows=id?[{start:date(data.start??previous.start),end:date(data.end??previous.end)}]:occurrences(data)
-        const series=rows.length>1?randomUUID():null
-        const saved=[]
-        for(const {start,end} of rows){
-          if(start>=end||Date.parse(end)-Date.parse(start)>86400000||Date.parse(end)-Date.parse(start)<60000)fail(400,'Интервал должен быть от 1 минуты до 24 часов')
-          if(get('SELECT id FROM availability WHERE tutor_id=? AND kind=? AND id!=? AND start<? AND end>?',account.id,kind,id||'',end,start))fail(409,'Интервал пересекается с существующим временем')
-          const key=id||randomUUID()
-          if(id)run('UPDATE availability SET start=?,end=?,kind=? WHERE id=?',start,end,kind,key)
-          else run('INSERT INTO availability(id,tutor_id,start,end,kind,series_id) VALUES(?,?,?,?,?,?)',key,account.id,start,end,kind,series)
-          saved.push(get('SELECT * FROM availability WHERE id=?',key))
-        }
-        return {slot:saved[0],count:saved.length}
+      }
+      return json(res, 200, { results })
+    }
+    if (method === 'GET' && path === '/api/v1/shares') {
+      const shares = all('SELECT id,name,mode,expires_at,created_at FROM calendar_shares WHERE user_id=? ORDER BY created_at DESC', account.id).map(share => ({
+        ...share, calendars: all('SELECT c.id,c.name FROM calendar_share_items i JOIN calendars c ON c.id=i.calendar_id WHERE i.share_id=? AND c.archived=0 ORDER BY c.name', share.id)
+      }))
+      return json(res, 200, { shares })
+    }
+    if (method === 'POST' && path === '/api/v1/shares') {
+      const data = await body(req), ids = [...new Set(data.calendar_ids || [])]
+      if (!ids.length || ids.length > 30) fail(400, 'Выберите хотя бы один календарь')
+      for (const id of ids) ownedCalendar(account.id, id)
+      const mode = data.mode === 'busy' ? 'busy' : 'details'
+      const expiryDays = data.expiry_days === null ? null : Number(data.expiry_days || 30)
+      if (expiryDays !== null && ![7, 30, 90].includes(expiryDays)) fail(400, 'Срок ссылки: 7, 30 или 90 дней')
+      const raw = token(), id = randomUUID(), expires = expiryDays === null ? null : Date.now() + expiryDays * 86400000
+      tx(() => {
+        run('INSERT INTO calendar_shares(id,user_id,token_hash,name,mode,expires_at,created_at) VALUES(?,?,?,?,?,?,?)', id, account.id, hash(raw), clean(data.name || 'Моё расписание', 80), mode, expires, now())
+        for (const calendarId of ids) run('INSERT INTO calendar_share_items(share_id,calendar_id) VALUES(?,?)', id, calendarId)
       })
-      return json(res,method==='POST'?201:200,result)
+      return json(res, 201, { share: { id, name: clean(data.name || 'Моё расписание', 80), mode, expires_at: expires, calendars: ids }, token: raw, url: (publicOrigin || '') + '/schedule#token=' + encodeURIComponent(raw) })
     }
-    if(method==='GET'&&path==='/api/v1/lessons'){
-      const clause=account.role==='admin'?'':account.role==='tutor'?' WHERE l.tutor_id=?':' WHERE l.student_id=?'
-      const lessons=all(selectLessons+clause+' ORDER BY l.start',...(clause?[account.id]:[])).map(l=>lessonView(l,account))
-      return json(res,200,{lessons})
-    }
-    if(method==='POST'&&path==='/api/v1/lessons'){
-      const data=await body(req)
-      if(data.repeats!==undefined&&!Array.isArray(data.repeats))fail(400,'Некорректное повторение')
-      if(!data.repeats?.length)return json(res,201,{lesson:saveLesson(account,data)})
-      const rows=occurrences(data),series=randomUUID()
-      const saved=tx(()=>{const items=rows.map((row,i)=>saveLesson(account,{...data,...row,...(i?{payment_status:'unpaid',receipt_received:0}:{})},undefined,series,true));queueSeriesCreated(series);return items})
-      return json(res,201,{lesson:saved[0],count:saved.length})
-    }
-    const match=path.match(/^\/api\/v1\/lessons\/([a-f0-9-]{36})$/)
-    if(method==='DELETE'&&match){
-      const revision=req.headers['if-match']
-      const data={status:'cancelled',...(revision===undefined?{}:{revision:Number(revision)})}
-      const lesson=tx(()=>{
-        const existing=get('SELECT * FROM lessons WHERE id=?',match[1])
-        const futureRows=existing&&url.searchParams.get('scope')==='future'&&existing.series_id?all(selectLessons+" WHERE l.series_id=? AND l.start>=? AND l.status!='cancelled' ORDER BY l.start",existing.series_id,existing.start):null
-        const first=saveLesson(account,data,match[1],null,!!futureRows)
-        if(futureRows){
-          for(const row of futureRows)if(row.id!==first.id)saveLesson(account,{status:'cancelled'},row.id,null,true)
-          queueSeriesCancelled(futureRows)
+    const shareMatch = path.match(/^\/api\/v1\/shares\/([a-f0-9-]{36})$/)
+    if (shareMatch && method === 'PATCH') {
+      const data = await body(req), share = get('SELECT * FROM calendar_shares WHERE id=? AND user_id=?', shareMatch[1], account.id)
+      if (!share) fail(404, 'Ссылка не найдена')
+      const ids = data.calendar_ids === undefined ? all('SELECT calendar_id FROM calendar_share_items WHERE share_id=?', share.id).map(x => x.calendar_id) : [...new Set(data.calendar_ids)]
+      if (!ids.length || ids.length > 30) fail(400, 'Выберите хотя бы один календарь')
+      for (const id of ids) ownedCalendar(account.id, id)
+      const mode = data.mode === undefined ? share.mode : data.mode
+      if (!['details', 'busy'].includes(mode)) fail(400, 'Некорректный режим доступа')
+      tx(() => {
+        if (data.name !== undefined) run('UPDATE calendar_shares SET name=? WHERE id=?', clean(data.name, 80), share.id)
+        run('UPDATE calendar_shares SET mode=? WHERE id=?', mode, share.id)
+        if (data.calendar_ids !== undefined) {
+          run('DELETE FROM calendar_share_items WHERE share_id=?', share.id)
+          for (const id of ids) run('INSERT INTO calendar_share_items(share_id,calendar_id) VALUES(?,?)', share.id, id)
         }
-        return first
       })
-      return json(res,200,{lesson})
+      return json(res, 200, { ok: true })
     }
-    if(method==='PATCH'&&match) return json(res,200,{lesson:saveLesson(account,await body(req),match[1])})
-    fail(404,'Не найдено')
+    if (shareMatch && method === 'DELETE') {
+      run('DELETE FROM calendar_shares WHERE id=? AND user_id=?', shareMatch[1], account.id)
+      return json(res, 200, { ok: true })
+    }
+    if (method === 'GET' && path === '/api/v1/google/status') {
+      const connected = !!get('SELECT user_id FROM google_connections WHERE user_id=?', account.id)
+      const links = all('SELECT id,google_calendar_id,google_summary,local_calendar_id,enabled,last_synced_at FROM google_calendar_links WHERE user_id=? ORDER BY google_summary', account.id)
+      return json(res, 200, { configured: googleConfigured, connected, calendars: links })
+    }
+    if (method === 'GET' && path === '/api/v1/google/calendars') {
+      return json(res, 200, { calendars: await googleCalendars(account.id) })
+    }
+    if (method === 'POST' && path === '/api/v1/google/connect') {
+      if (!googleConfigured) fail(503, 'Google OAuth не настроен на сервере')
+      const state = token(), verifier = token()
+      run('DELETE FROM google_oauth_states WHERE user_id=?', account.id)
+      run('INSERT INTO google_oauth_states(state_hash,user_id,verifier,expires_at) VALUES(?,?,?,?)', hash(state), account.id, verifier, Date.now() + 10 * 60000)
+      const challenge = createHash('sha256').update(verifier).digest('base64url')
+      const params = new URLSearchParams({
+        client_id: googleClientId, redirect_uri: redirectUri, response_type: 'code',
+        scope: 'https://www.googleapis.com/auth/calendar',
+        access_type: 'offline', prompt: 'consent', state, code_challenge: challenge, code_challenge_method: 'S256'
+      })
+      return json(res, 200, { url: 'https://accounts.google.com/o/oauth2/v2/auth?' + params.toString() })
+    }
+    if (method === 'POST' && path === '/api/v1/google/calendars') {
+      const data = await body(req)
+      if (!Array.isArray(data.calendars) || data.calendars.length > 50) fail(400, 'Некорректный список календарей Google')
+      const availableGoogleCalendars = new Map((await googleCalendars(account.id)).map(item => [item.id, item]))
+      const seen = new Set()
+      const prepared = data.calendars.map(item => {
+        if (!item || typeof item.google_calendar_id !== 'string' || item.google_calendar_id.length > 300) fail(400, 'Некорректный календарь Google')
+        const external = item.google_calendar_id
+        if (seen.has(external)) fail(400, 'Календарь Google выбран несколько раз')
+        seen.add(external)
+        const remoteCalendar = availableGoogleCalendars.get(external)
+        if (!remoteCalendar || !['owner', 'writer'].includes(remoteCalendar.accessRole)) fail(403, 'Для двусторонней синхронизации нужны права редактора календаря Google')
+        const summary = clean(remoteCalendar.summary || item.summary || external, 200)
+        const existing = get('SELECT id,local_calendar_id FROM google_calendar_links WHERE user_id=? AND google_calendar_id=?', account.id, external)
+        const requestedLocal = item.local_calendar_id ? ownedCalendar(account.id, item.local_calendar_id) : null
+        const previousLocal = existing ? get('SELECT * FROM calendars WHERE id=? AND user_id=? AND archived=0', existing.local_calendar_id, account.id) : null
+        const local = requestedLocal || previousLocal
+        if (existing && local && local.id !== existing.local_calendar_id) {
+          const linkedEvents = get('SELECT count(*) AS count FROM events WHERE user_id=? AND calendar_id=?', account.id, existing.local_calendar_id)?.count || 0
+          if (linkedEvents) fail(409, 'В этом локальном календаре уже есть события. Сначала переместите их или выберите другой календарь')
+        }
+        return { external, remoteCalendar, summary, local, timezone: remoteCalendar.timeZone || item.timezone || 'UTC' }
+      })
+      const saved = []
+      tx(() => {
+        run('UPDATE google_calendar_links SET enabled=0 WHERE user_id=?', account.id)
+        for (const item of prepared) {
+          const local = item.local || createCalendarRow(account.id, 'Google · ' + item.summary.slice(0, 65), palette[(saved.length + 2) % palette.length], item.timezone)
+          const existing = get('SELECT id FROM google_calendar_links WHERE user_id=? AND google_calendar_id=?', account.id, item.external)
+          const id = existing?.id || randomUUID()
+          run('INSERT INTO google_calendar_links(id,user_id,google_calendar_id,google_summary,local_calendar_id,enabled) VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,google_calendar_id) DO UPDATE SET google_summary=excluded.google_summary,local_calendar_id=excluded.local_calendar_id,enabled=1',
+            id, account.id, item.external, item.summary, local.id)
+          saved.push({ google_calendar_id: item.external, google_summary: item.summary, local_calendar_id: local.id })
+        }
+      })
+      return json(res, 200, { calendars: saved })
+    }
+    if (method === 'POST' && path === '/api/v1/google/sync') {
+      const links = all('SELECT * FROM google_calendar_links WHERE user_id=? AND enabled=1', account.id)
+      const results = []
+      for (const link of links) results.push({ calendar: link.google_summary, ...(await syncGoogleLink(account.id, link)) })
+      return json(res, 200, { results, synced_at: now() })
+    }
+    if (method === 'DELETE' && path === '/api/v1/google/connection') {
+      run('DELETE FROM google_connections WHERE user_id=?', account.id)
+      run('DELETE FROM google_oauth_states WHERE user_id=?', account.id)
+      run('UPDATE google_calendar_links SET enabled=0 WHERE user_id=?', account.id)
+      return json(res, 200, { ok: true })
+    }
+    fail(404, 'Не найдено')
   }
-  const server=createServer((req,res)=>handle(req,res).catch(e=>{
-    if(!e.status) console.error(e)
-    if(!res.headersSent) json(res,e.status||500,{error:e.status?e.message:'Ошибка сервера'})
+
+  const server = createServer((req, res) => handle(req, res).catch(error => {
+    if (!error.status) console.error(error)
+    if (!res.headersSent) json(res, error.status || 500, { error: error.status ? error.message : 'Ошибка сервера' })
     else res.end()
   }))
-  server.runTelegramQueue=drainTelegramOutbox
-  server.on('close',()=>{closeRequested=true;if(telegramTimer)clearInterval(telegramTimer);if(!telegramDraining)closeDatabase()})
-  if(telegramConfigured&&telegramAutoWebhook){
-    queueMicrotask(()=>telegramCall('setWebhook',{url:webhookUrl,secret_token:telegramWebhookSecret,allowed_updates:['message'],max_connections:5}).then(()=>telegramCall('setMyCommands',{commands:[{command:'start',description:'Подключить календарь'},{command:'help',description:'Помощь'},{command:'stop',description:'Отключить уведомления'}]})).catch(error=>console.error('Telegram setup failed:',error.message)))
-  }
-  if(telegramConfigured&&telegramWorkerEnabled){telegramTimer=setInterval(()=>drainTelegramOutbox().catch(error=>console.error('Telegram delivery worker failed:',error.message)),Math.max(1000,Math.min(60000,telegramPollIntervalMs)));telegramTimer.unref();void drainTelegramOutbox().catch(error=>console.error('Telegram delivery worker failed:',error.message))}
+  server.on('close', () => { try { db.close() } catch {} })
   return server
 }
-if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  createApp().listen(Number(process.env.PORT||4173),process.env.HOST||'127.0.0.1',()=>console.log('Calendar Ops listening'))
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  createApp().listen(Number(process.env.PORT || 4173), process.env.HOST || '127.0.0.1', () => console.log('Calendar Ops listening'))
 }
