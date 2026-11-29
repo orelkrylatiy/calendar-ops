@@ -143,7 +143,7 @@ export function createApp({
   const sessionToken = req => (req.headers.cookie || '').match(/(?:^|;\s*)calendar_session=([A-Za-z0-9_-]+)/)?.[1]
   function currentUser(req) {
     const raw = sessionToken(req)
-    const account = raw && get('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires>?', hash(raw), Date.now())
+    const account = raw && get("SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires>? AND u.role='admin'", hash(raw), Date.now())
     if (!account) fail(401, 'Войдите в календарь')
     return account
   }
@@ -169,7 +169,7 @@ export function createApp({
     run('INSERT INTO calendars(id,user_id,name,color,timezone,is_default,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)', id, userId, name, color, zone, isDefault, stamp, stamp)
     return get('SELECT * FROM calendars WHERE id=?', id)
   }
-  for (const account of all('SELECT id,name FROM users')) {
+  for (const account of all("SELECT id,name FROM users WHERE role='admin'")) {
     if (!defaultCalendar(account.id)) createCalendarRow(account.id, 'Личный', palette[0], 'UTC', 1)
   }
   const admin = get("SELECT id FROM users WHERE role='admin' ORDER BY rowid LIMIT 1")
@@ -183,6 +183,7 @@ export function createApp({
     createCalendarRow(id, 'Личный', palette[0], 'Europe/Berlin', 1)
   }
   const ownerId = get("SELECT id FROM users WHERE role='admin' ORDER BY rowid LIMIT 1")?.id
+  run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role<>'admin')")
   if (ownerId && get("SELECT name FROM sqlite_master WHERE type='table' AND name='lessons'") && !get("SELECT name FROM app_migrations WHERE name='legacy-lessons-to-calendar-v1'")) {
     tx(() => {
       const legacy = all("SELECT id,title,start,end,color,status FROM lessons WHERE status NOT IN ('cancelled','no_show') ORDER BY start")
@@ -495,7 +496,7 @@ export function createApp({
     if (method === 'POST' && path === '/api/v1/login') {
       assertOrigin(req); rateLimit(req)
       const data = await body(req), handle = username(data.username), pass = password(data.password)
-      const account = get('SELECT * FROM users WHERE username=?', handle)
+      const account = get("SELECT * FROM users WHERE username=? AND role='admin'", handle)
       if (!account || !validPassword(pass, account.password)) fail(401, 'Неверный логин или пароль')
       return login(req, res, account)
     }
