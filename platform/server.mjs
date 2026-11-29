@@ -230,6 +230,17 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const full=fullLesson(lesson);if(kind==='cancelled')full.status='cancelled';const message=telegramLessonMessage(full,userId,kind,link.timezone||'UTC')
     enqueueTelegram({userId,lessonId:lesson.id,kind,message,dedupeKey:lesson.id+':'+kind+':'+lesson.revision+':'+userId})
   }
+  function queueSeriesCreated(seriesId){
+    const lessons=all(selectLessons+' WHERE l.series_id=? ORDER BY l.start',seriesId)
+    if(!lessons.length)return
+    const first=lessons[0],last=lessons[lessons.length-1]
+    for(const userId of [...new Set([first.tutor_id,first.student_id])]){
+      const link=get('SELECT timezone FROM telegram_links WHERE user_id=?',userId);if(!link)continue
+      const counterpart=userId===first.tutor_id?'Ученик: '+first.student_name:'Репетитор: '+first.tutor_name
+      const message=['Создана серия занятий',first.title,'Занятий: '+lessons.length,'Первое: '+telegramDate(first.start,link.timezone||'UTC'),'Последнее: '+telegramDate(last.start,link.timezone||'UTC'),counterpart].join('\n')
+      enqueueTelegram({userId,lessonId:first.id,kind:'created',message,dedupeKey:'series:'+seriesId+':created:'+userId})
+    }
+  }
   function queueReminder(lesson,userId,link){
     if(lesson.reminder_minutes==null||lesson.status==='cancelled'||lesson.status==='no_show')return
     const start=Date.parse(lesson.start);if(!Number.isFinite(start)||start<=Date.now())return
@@ -242,7 +253,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const rows=all(selectLessons+" WHERE (l.tutor_id=? OR l.student_id=?) AND l.status NOT IN ('cancelled','no_show') AND l.reminder_minutes IS NOT NULL AND l.start>? ORDER BY l.start",userId,userId,new Date().toISOString())
     for(const lesson of rows)queueReminder(lesson,userId,link)
   }
-  function notifyLessonChange(previous,lesson){
+  function notifyLessonChange(previous,lesson,skipEventNotification=false){
     const oldUsers=previous?[...new Set([previous.tutor_id,previous.student_id])]:[],newUsers=[...new Set([lesson.tutor_id,lesson.student_id])]
     const oldSignature=previous?reminderSignature(previous):null,newSignature=reminderSignature(lesson)
     if(previous&&oldSignature!==newSignature)run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind='reminder' AND status IN ('pending','sending')",lesson.id)
@@ -253,7 +264,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     }
     const fields=['title','start','end','tutor_id','student_id','status','lesson_type','lesson_subject','reminder_minutes']
     const eventChanged=!previous||fields.some(key=>(previous[key]??null)!==(lesson[key]??null))
-    if(eventChanged){
+    if(eventChanged&&!skipEventNotification){
       run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind IN ('created','updated') AND status IN ('pending','sending')",lesson.id)
       if(!previous){for(const userId of newUsers)queueLessonMessage(lesson,userId,'created')}
       else{
@@ -360,7 +371,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       return sent
     }finally{telegramDraining=false;if(closeRequested)closeDatabase()}
   }
-  function saveLesson(account,data,id,seriesId=null) {
+  function saveLesson(account,data,id,seriesId=null,skipEventNotification=false) {
     if(!['admin','tutor'].includes(account.role)) fail(403,'Недостаточно прав')
     return tx(()=>{
       const previous=id?get('SELECT * FROM lessons WHERE id=?',id):null
@@ -410,7 +421,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(account.role==='admin') run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
       const lesson=get('SELECT * FROM lessons WHERE id=?',lessonId)
       run('INSERT INTO audit(actor,action,lesson_id,before,after,created) VALUES(?,?,?,?,?,?)',account.id,id?(status==='cancelled'?'deleted':'updated'):'created',lessonId,previous?JSON.stringify(previous):null,JSON.stringify(lesson),new Date().toISOString())
-      notifyLessonChange(previous,lesson)
+      notifyLessonChange(previous,lesson,skipEventNotification)
       return lessonView(lesson,account)
     })
   }
@@ -647,7 +658,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(data.repeats!==undefined&&!Array.isArray(data.repeats))fail(400,'Некорректное повторение')
       if(!data.repeats?.length)return json(res,201,{lesson:saveLesson(account,data)})
       const rows=occurrences(data),series=randomUUID()
-      const saved=tx(()=>rows.map((row,i)=>saveLesson(account,{...data,...row,...(i?{payment_status:'unpaid',receipt_received:0}:{})},undefined,series)))
+      const saved=tx(()=>{const items=rows.map((row,i)=>saveLesson(account,{...data,...row,...(i?{payment_status:'unpaid',receipt_received:0}:{})},undefined,series,true));queueSeriesCreated(series);return items})
       return json(res,201,{lesson:saved[0],count:saved.length})
     }
     const match=path.match(/^\/api\/v1\/lessons\/([a-f0-9-]{36})$/)
