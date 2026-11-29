@@ -762,4 +762,4 @@ window.addEventListener('keydown', event => {
 })
 if ('serviceWorker' in navigator && !publicMode) navigator.serviceWorker.register('/sw.js').catch(() => {})
 if (publicMode) void refreshPublic()
-else loginPage(), void refresh()
+else void refresh()
