@@ -6,7 +6,7 @@ Calendar Ops is a single-owner personal calendar built on the Schedule-X calenda
 
 - Multiple personal calendars with names, colours, and visibility filters.
 - Day, week, month, and list views.
-- Time-zone-aware timed and all-day events, descriptions, locations, event colours, and finite daily, weekly, or monthly repeats.
+- Time-zone-aware timed and all-day events, descriptions, locations, and finite daily, weekly, or monthly repeats.
 - Search, event editing, moving, and resizing.
 - Read-only share links for selected calendars. Each link can show event details or only busy blocks, can expire, and can be revoked.
 - Installable mobile web app with a responsive interface.
