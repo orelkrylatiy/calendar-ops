@@ -358,7 +358,10 @@ async function queueEventChange(op, previous, value) {
       pendingCount = (await listMutations(account.id)).length
       await saveLocalSnapshot()
     } else notify('Сохранено на устройстве. Синхронизация произойдёт при подключении.', 'warning')
-  } catch (error) { notify('Не удалось сохранить локально: ' + error.message, 'warning') }
+  } catch (error) {
+    if (!error.status && navigator.onLine) { offline = true; currentPage = 'calendar' }
+    notify('Не удалось завершить синхронизацию: ' + error.message, 'warning')
+  }
   render()
 }
 function calendarDialog(existing = null) {
