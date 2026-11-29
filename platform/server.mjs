@@ -317,8 +317,16 @@ export function createApp({
     return result
   }
   async function googleCalendars(userId) {
-    const result = await googleRequest(userId, '/users/me/calendarList?maxResults=250')
-    return (result.items || []).map(item => ({
+    const items = []
+    let pageToken = ''
+    do {
+      const params = new URLSearchParams({ maxResults: '250' })
+      if (pageToken) params.set('pageToken', pageToken)
+      const result = await googleRequest(userId, '/users/me/calendarList?' + params.toString())
+      items.push(...(result.items || []))
+      pageToken = result.nextPageToken || ''
+    } while (pageToken)
+    return items.map(item => ({
       id: item.id, summary: item.summary || item.id, timeZone: item.timeZone || 'UTC',
       accessRole: item.accessRole || 'reader', primary: !!item.primary
     }))
