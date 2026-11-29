@@ -484,9 +484,11 @@ async function googlePanel(host) {
       try {
         const result = await api('google/sync', 'POST', {})
         await refresh()
-        notify('Google Calendar синхронизирован', 'success')
-        const summary = (result.results || []).map(item => item.calendar + ': +' + item.imported + ' импортировано, ' + item.pushed + ' отправлено, ' + item.pulled + ' обновлено').join(' · ')
-        if (summary) panel.append(el('p', { class: 'muted' }, summary))
+        const summaries = (result.results || []).map(item =>
+          item.calendar + ': +' + item.imported + ' импортировано, ' + item.pushed + ' отправлено, ' +
+          item.pulled + ' обновлено, ' + item.deleted + ' удалено, ' + item.conflicts + ' конфликтов')
+        const hasConflicts = (result.results || []).some(item => item.conflicts > 0)
+        notify(summaries.length ? summaries.join(' · ') : 'Нет выбранных календарей для синхронизации', hasConflicts ? 'warning' : 'success')
       } catch (error) { notify(error.message, 'warning') }
       finally { if (syncButton) syncButton.disabled = false }
     }, 'secondary'),
