@@ -200,6 +200,7 @@ async function refresh() {
           conflicts = snapshot.conflicts || []
           visibleCalendarIds = new Set(calendars.map(item => item.id))
           offline = true
+          currentPage = 'calendar'
           pendingCount = (await listMutations(account.id)).length
           render()
           notify('Офлайн-режим. Изменения сохраняются на устройстве.', 'warning')
@@ -760,12 +761,12 @@ function render() {
   } else settingsPage(content)
   const mobileNav = el('nav', { class: 'mobile-nav' },
     button('◷ Календарь', () => { currentPage = 'calendar'; render() }, currentPage === 'calendar' ? 'active' : 'nav'),
-    button('⚙ Настройки', () => { currentPage = 'settings'; render() }, currentPage === 'settings' ? 'active' : 'nav'))
+    button('⚙ Настройки', () => { currentPage = 'settings'; render() }, currentPage === 'settings' ? 'active' : 'nav', offline))
   root.append(el('div', { class: 'app-shell' }, sidebar, el('div', { class: 'workspace' }, header, content), mobileNav),
     el('div', { id: 'notice', role: 'status', 'aria-live': 'polite', class: 'notice' }))
 }
 window.addEventListener('online', () => { offline = false; void refresh() })
-window.addEventListener('offline', () => { if (account) { offline = true; render(); notify('Офлайн-режим включён', 'warning') } })
+window.addEventListener('offline', () => { if (account) { offline = true; currentPage = 'calendar'; render(); notify('Офлайн-режим включён', 'warning') } })
 window.addEventListener('keydown', event => {
   if (!account || publicMode || document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey || event.altKey || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return
   if (event.key.toLowerCase() === 'n') { event.preventDefault(); createEventDialog() }
