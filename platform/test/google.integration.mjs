@@ -80,7 +80,24 @@ test('Google OAuth connects and selected calendars import and export events', as
   const firstSync = await request('/api/v1/google/sync', 'POST', {}, cookie)
   assert.equal(firstSync.data.results[0].imported, 1)
   const events = await request('/api/v1/events', 'GET', undefined, cookie)
-  assert.equal(events.data.events.some(event => event.title === 'Google meeting'), true)
+  const importedEvent = events.data.events.find(event => event.title === 'Google meeting')
+  assert.ok(importedEvent)
+
+  const alternateCalendar = await request('/api/v1/calendars', 'POST', {
+    name: 'Alternate', color: '#16a34a', timezone: 'Europe/Berlin'
+  }, cookie)
+  const remap = await request('/api/v1/google/calendars', 'POST', {
+    calendars: [{ google_calendar_id: 'primary', local_calendar_id: alternateCalendar.data.calendar.id }]
+  }, cookie)
+  assert.equal(remap.response.status, 409)
+  const stillMapped = await request('/api/v1/google/status', 'GET', undefined, cookie)
+  assert.equal(stillMapped.data.calendars[0].local_calendar_id, localCalendarId)
+  assert.equal(stillMapped.data.calendars[0].enabled, 1)
+
+  const movedLinkedEvent = await request('/api/v1/events/' + importedEvent.id, 'PATCH', {
+    revision: importedEvent.revision, calendar_id: alternateCalendar.data.calendar.id
+  }, cookie, { 'If-Match': String(importedEvent.revision) })
+  assert.equal(movedLinkedEvent.status, 409)
 
   const localEvent = await request('/api/v1/events', 'POST', {
     calendar_id: localCalendarId, title: 'Created locally',
