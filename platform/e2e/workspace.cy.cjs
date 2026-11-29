@@ -33,7 +33,12 @@ describe('Calendar Ops personal calendar', () => {
     cy.contains('button', 'Настройки').click()
     cy.get('.share-form input[name=name]').clear().type('Моё публичное расписание')
     cy.contains('.share-form button', 'Создать ссылку').click()
-    cy.get('input[aria-label="Ссылка на расписание"]').should('exist').invoke('val').then(link => {
+    cy.get('input[aria-label="Ссылка на расписание"]').should('exist').invoke('val').as('detailsShareLink')
+    cy.get('.share-form input[name=name]').clear().type('Только занятость')
+    cy.get('.share-form select[name=mode]').select('busy')
+    cy.contains('.share-form button', 'Создать ссылку').click()
+    cy.get('.share-list .share-item').should('have.length', 2)
+    cy.get('@detailsShareLink').then(link => {
       const url = new URL(link, window.location.origin)
       cy.visit(url.href)
       cy.contains('h1', 'Расписание').should('be.visible')
