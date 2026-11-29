@@ -281,7 +281,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const inserted=run('INSERT OR IGNORE INTO telegram_updates(update_id,received_at) VALUES(?,?)',updateId,new Date().toISOString())
       if(!inserted.changes)return null
       run('DELETE FROM telegram_updates WHERE received_at<?',new Date(Date.now()-7*86400000).toISOString())
-      if(!message||!chatId||! /^-?\d{1,20}$/.test(chatId))return null
+      if(!message||!chatId||! /^-?\d{1,20}$/.test(chatId)||!Number.isSafeInteger(Number(chatId))||message.from?.is_bot)return null
       if(message.chat.type!=='private')return {chatId,text:'Для подключения откройте личный чат с ботом и повторите команду.'}
       const command=String(message.text||'').trim(),start=command.match(/^\/start(?:@[A-Za-z0-9_]+)?(?:\s+([A-Za-z0-9_-]{20,64}))?$/i)
       if(start){
@@ -341,12 +341,14 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
           if(!lesson||lesson.status==='cancelled'||lesson.status==='no_show'||reminderSignature(lesson)!==job.lesson_signature){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",job.id);continue}
         }
         try{
-          await telegramCall('sendMessage',{chat_id:job.chat_id,text:job.message,disable_web_page_preview:true})
-          run("UPDATE telegram_outbox SET status='sent',sent_at=?,lease_until=NULL,last_error=NULL WHERE id=?",new Date().toISOString(),job.id);sent++
+          const remaining=job.kind==='reminder'?Math.max(0,Math.ceil((Date.parse(get('SELECT start FROM lessons WHERE id=?',job.lesson_id)?.start||'')-Date.now())/60000)):null
+          const message=remaining===null?job.message:job.message.replace(/Начало через \d+ мин\./,'Начало через '+remaining+' мин.')
+          await telegramCall('sendMessage',{chat_id:Number(job.chat_id),text:message,disable_web_page_preview:true})
+          run("UPDATE telegram_outbox SET status='sent',sent_at=?,lease_until=NULL,last_error=NULL WHERE id=? AND status='sending'",new Date().toISOString(),job.id);sent++
         }catch(error){
           const retryable=!error.status||error.status===429||error.status>=500,attempt=job.attempts,delays=[15000,60000,300000,900000,3600000]
           const retry=retryable&&attempt<5,delay=Math.max(delays[Math.min(attempt-1,delays.length-1)],Number(error.retryAfter||0)*1000)
-          run('UPDATE telegram_outbox SET status=?,next_attempt=?,lease_until=NULL,last_error=? WHERE id=?',retry?'pending':'failed',new Date(Date.now()+(retry?delay:0)).toISOString(),String(error.message||'Telegram delivery failed').slice(0,500),job.id)
+          run("UPDATE telegram_outbox SET status=?,next_attempt=?,lease_until=NULL,last_error=? WHERE id=? AND status='sending'",retry?'pending':'failed',new Date(Date.now()+(retry?delay:0)).toISOString(),String(error.message||'Telegram delivery failed').slice(0,500),job.id)
         }
       }
       return sent
@@ -442,7 +444,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const supplied=String(req.headers['x-telegram-bot-api-secret-token']||''),expected=Buffer.from(telegramWebhookSecret),received=Buffer.from(supplied)
       if(expected.length!==received.length||!timingSafeEqual(expected,received))fail(403,'Недействительный Telegram webhook')
       const reply=processTelegramUpdate(await body(req))
-      if(reply)try{await telegramCall('sendMessage',{chat_id:reply.chatId,text:reply.text,disable_web_page_preview:true})}catch(error){console.error('Telegram webhook reply failed:',error.message)}
+      if(reply)try{await telegramCall('sendMessage',{chat_id:Number(reply.chatId),text:reply.text,disable_web_page_preview:true})}catch(error){console.error('Telegram webhook reply failed:',error.message)}
       return json(res,200,{ok:true})
     }
     if(!['GET','HEAD'].includes(method)) {
@@ -521,7 +523,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       tx(()=>{
         if(!get('SELECT id FROM users WHERE id=? AND role=? AND archived=0',id,role))fail(404,'Участник не найден')
         if(get("SELECT id FROM lessons WHERE (student_id=? OR tutor_id=?) AND status NOT IN ('cancelled','no_show') AND end>?",id,id,new Date().toISOString()))fail(409,'Сначала перенесите или удалите будущие занятия участника')
-        run('UPDATE users SET archived=1 WHERE id=?',id);run('DELETE FROM sessions WHERE user_id=?',id);run('DELETE FROM student_access WHERE student_id=?',id)
+        run('UPDATE users SET archived=1 WHERE id=?',id);run('DELETE FROM sessions WHERE user_id=?',id);run('DELETE FROM student_access WHERE student_id=?',id);run('DELETE FROM telegram_link_tokens WHERE user_id=?',id);run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE user_id=? AND status IN ('pending','sending')",id);run('DELETE FROM telegram_links WHERE user_id=?',id)
       })
       return json(res,200,{ok:true})
     }
