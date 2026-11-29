@@ -96,6 +96,7 @@ function loginPage() {
     submit.disabled = true
     try {
       await api('login', 'POST', Object.fromEntries(new FormData(form)))
+      localStorage.removeItem('calendar-logged-out')
       await refresh()
     } catch (error) { form.querySelector('[role=alert]').textContent = error.message }
     finally { submit.disabled = false }
@@ -177,6 +178,11 @@ async function syncPending(showMessage = true) {
 }
 async function refresh() {
   if (publicMode) return refreshPublic()
+  if (localStorage.getItem('calendar-logged-out') === '1') {
+    account = null
+    loginPage()
+    return
+  }
   try {
     const me = await api('me')
     if (account && account.id !== me.user.id) {
@@ -604,6 +610,7 @@ function settingsPage(host) {
   host.append(el('section', { class: 'settings-card' }, el('p', { class: 'eyebrow' }, 'SESSION'), button('Выйти из аккаунта', async () => {
     if (pendingCount && !confirm('Есть несинхронизированные изменения. Всё равно выйти и удалить локальную копию?')) return
     if (navigator.onLine) { try { await api('logout', 'POST', {}) } catch {} }
+    localStorage.setItem('calendar-logged-out', '1')
     try { await clearUserData(account.id) } catch {}
     account = null; events = []; calendars = []; shares = []; loginPage()
   }, 'danger')))
@@ -773,6 +780,7 @@ function render() {
     button('Выйти', async () => {
       if (pendingCount && !confirm('Есть несинхронизированные изменения. Выйти?')) return
       if (navigator.onLine) { try { await api('logout', 'POST', {}) } catch {} }
+      localStorage.setItem('calendar-logged-out', '1')
       try { await clearUserData(account.id) } catch {}
       account = null; calendars = []; events = []; loginPage()
     }, 'nav full-button'))
