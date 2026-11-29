@@ -445,22 +445,30 @@ function sharePanel(host) {
         try { await navigator.clipboard.writeText(result.url); notify('Ссылка скопирована', 'success') }
         catch { const input = output.querySelector('input'); input.select() }
       }, 'secondary'))
-      form.replaceChildren(output)
+      form.querySelector('.share-created')?.remove()
+      form.insertBefore(output, form.querySelector('button[type=submit]'))
       await loadShares()
+      renderShareList()
     } catch (error) { form.querySelector('[role=alert]').textContent = error.message }
   })
   host.append(form)
-  const list = el('section', { class: 'share-list' }, el('h3', {}, 'Активные ссылки'))
-  for (const share of shares) {
-    list.append(el('article', { class: 'share-item' },
-      el('div', {}, el('strong', {}, share.name), el('small', {}, share.calendars.map(item => item.name).join(', ') + ' · ' + (share.mode === 'busy' ? 'Только занятость' : 'Подробности'))),
-      button('Отозвать', async () => {
-        if (!confirm('Отозвать эту ссылку?')) return
-        try { await api('shares/' + share.id, 'DELETE'); await loadShares(); render() }
-        catch (error) { notify(error.message, 'warning') }
-      }, 'danger')))
+  const list = el('section', { class: 'share-list' })
+  const renderShareList = () => {
+    list.replaceChildren(el('h3', {}, 'Ссылки'))
+    for (const share of shares) {
+      const expired = !!share.expires_at && share.expires_at <= Date.now()
+      const expiry = share.expires_at ? (expired ? 'Истекла ' : 'До ') + new Date(share.expires_at).toLocaleDateString('ru-RU') : 'Без срока'
+      list.append(el('article', { class: 'share-item' },
+        el('div', {}, el('strong', {}, share.name), el('small', {}, share.calendars.map(item => item.name).join(', ') + ' · ' + (share.mode === 'busy' ? 'Только занятость' : 'Подробности') + ' · ' + expiry)),
+        button(expired ? 'Удалить' : 'Отозвать', async () => {
+          if (!confirm(expired ? 'Удалить эту ссылку?' : 'Отозвать эту ссылку?')) return
+          try { await api('shares/' + share.id, 'DELETE'); await loadShares(); renderShareList() }
+          catch (error) { notify(error.message, 'warning') }
+        }, 'danger')))
+    }
+    if (!shares.length) list.append(el('p', { class: 'muted' }, 'Пока нет ссылок.'))
   }
-  if (!shares.length) list.append(el('p', { class: 'muted' }, 'Пока нет активных ссылок.'))
+  renderShareList()
   host.append(list)
 }
 async function loadShares() { shares = (await api('shares')).shares }
