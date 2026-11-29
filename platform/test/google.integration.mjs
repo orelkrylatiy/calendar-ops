@@ -69,6 +69,13 @@ test('Google OAuth connects and selected calendars import and export events', as
   assert.equal(selected.response.status, 200)
   const localCalendarId = selected.data.calendars[0].local_calendar_id
 
+  const invalidSelection = await request('/api/v1/google/calendars', 'POST', {
+    calendars: [{ google_calendar_id: 'not-authorized' }]
+  }, cookie)
+  assert.equal(invalidSelection.response.status, 403)
+  const statusAfterInvalidSelection = await request('/api/v1/google/status', 'GET', undefined, cookie)
+  assert.equal(statusAfterInvalidSelection.data.calendars.find(item => item.google_calendar_id === 'primary').enabled, 1)
+
   const firstSync = await request('/api/v1/google/sync', 'POST', {}, cookie)
   assert.equal(firstSync.data.results[0].imported, 1)
   const events = await request('/api/v1/events', 'GET', undefined, cookie)
