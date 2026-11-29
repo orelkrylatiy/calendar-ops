@@ -45,5 +45,14 @@ describe('Calendar Ops personal calendar', () => {
     cy.document().then(doc => {
       expect(doc.documentElement.scrollWidth).to.be.lte(391)
     })
+
+    cy.intercept('POST', '/api/v1/sync', { forceNetworkError: true }).as('offlineSync')
+    cy.contains('button', '+ Событие').click()
+    cy.get('dialog input[name=title]').type('Офлайн событие')
+    cy.contains('dialog button', 'Сохранить').click()
+    cy.wait('@offlineSync')
+    cy.get('.status-strip.offline').should('be.visible')
+    cy.get('.pending-count').should('contain', '1')
+    cy.contains('.sx__calendar-wrapper', 'Офлайн событие').should('exist')
   })
 })
