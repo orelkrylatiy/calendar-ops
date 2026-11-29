@@ -504,6 +504,13 @@ async function googleCalendarPicker() {
   modal(dialog)
 }
 function settingsPage(host) {
+  const calendarCard = el('section', { class: 'settings-card calendar-settings' },
+    el('p', { class: 'eyebrow' }, 'MY CALENDARS'), el('h2', {}, 'Календари'),
+    ...calendars.map(item => el('article', { class: 'share-item' },
+      el('div', { class: 'calendar-setting-name' }, colorDot(item.color), el('strong', {}, item.name), item.is_default ? el('small', {}, 'Основной') : null),
+      button('Изменить', () => calendarDialog(item), 'secondary', offline))),
+    button('+ Новый календарь', () => calendarDialog(), 'secondary', offline))
+  host.append(calendarCard)
   const profile = el('form', { class: 'settings-card form profile-form' },
     el('p', { class: 'eyebrow' }, 'ACCOUNT'), el('h2', {}, 'Профиль'),
     field('Имя', el('input', { name: 'name', value: account.name, maxlength: '120', required: '' })),
@@ -578,6 +585,18 @@ function renderCalendarPage(host) {
     editable() ? button('+ Событие', () => createEventDialog(), 'primary') : null)
   toolbar.querySelector('select[name=view]').addEventListener('change', event => { calendarView = event.target.value; renderCalendarOnly() })
   host.append(toolbar)
+  if (calendars.length) {
+    const filter = el('details', { class: 'mobile-calendar-filter' },
+      el('summary', {}, 'Календари · ' + visibleCalendarIds.size + ' из ' + calendars.length),
+      el('div', { class: 'mobile-calendar-options' },
+        calendars.map(item => el('label', { class: 'checkbox-line' },
+          el('input', { type: 'checkbox', checked: visibleCalendarIds.has(item.id), onchange: event => {
+            if (event.target.checked) visibleCalendarIds.add(item.id); else visibleCalendarIds.delete(item.id)
+            renderCalendarOnly()
+          } }), colorDot(item.color), item.name)),
+        editable() && !offline ? button('+ Новый календарь', () => calendarDialog(), 'secondary') : null))
+    host.append(filter)
+  }
   const calendarHost = el('div', { class: 'calendar-host' })
   host.append(calendarHost)
   const zone = timeZone()
