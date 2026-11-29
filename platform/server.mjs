@@ -47,7 +47,7 @@ const date = value => {
   if(normalized!==(value.length===20?value.slice(0,-1)+'.000Z':value))fail(400,'Некорректная дата')
   return normalized
 }
-const publicUser = ({id, username, name, role}) => ({id, username, name, role})
+const publicUser = ({id, username, name, role, avatar}) => ({id, username, name, role,avatar:avatar||''})
 const json = (res, status, value) => {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'})
   res.end(JSON.stringify(value))
@@ -58,7 +58,7 @@ async function body(req) {
   const parts = []
   for await (const chunk of req) {
     size += chunk.length
-    if (size > 16384) fail(413,'Запрос слишком большой')
+    if (size > 65536) fail(413,'Запрос слишком большой')
     parts.push(chunk)
   }
   try {
@@ -101,14 +101,19 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   const get = (sql,...args) => db.prepare(sql).get(...args)
   const all = (sql,...args) => db.prepare(sql).all(...args)
   const run = (sql,...args) => db.prepare(sql).run(...args)
+  let inTransaction=false
   const tx = fn => {
-    db.exec('BEGIN IMMEDIATE')
+    if(inTransaction)return fn()
+    db.exec('BEGIN IMMEDIATE');inTransaction=true
     try {const value=fn();db.exec('COMMIT');return value}
     catch(e){db.exec('ROLLBACK');throw e}
+    finally{inTransaction=false}
   }
   const minPassword=6
   tx(()=>{
     const cols=new Set(all('PRAGMA table_info(users)').map(c=>c.name))
+    if(!cols.has('avatar'))db.exec("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+    if(!cols.has('archived'))db.exec('ALTER TABLE users ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0,1))')
     if(!cols.has('description'))db.exec("ALTER TABLE users ADD COLUMN description TEXT NOT NULL DEFAULT ''")
     if(!cols.has('default_price_cents'))db.exec("ALTER TABLE users ADD COLUMN default_price_cents INTEGER CHECK(default_price_cents IS NULL OR (typeof(default_price_cents)='integer' AND default_price_cents BETWEEN 0 AND 100000000))")
     if(!cols.has('default_payout_cents'))db.exec("ALTER TABLE users ADD COLUMN default_payout_cents INTEGER CHECK(default_payout_cents IS NULL OR (typeof(default_payout_cents)='integer' AND default_payout_cents BETWEEN 0 AND 100000000))")
@@ -139,6 +144,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const columns=new Set(all('PRAGMA table_info(lessons)').map(c=>c.name))
     if(!columns.has('lesson_type')) db.exec("ALTER TABLE lessons ADD COLUMN lesson_type TEXT NOT NULL DEFAULT 'regular' CHECK(lesson_type IN ('regular','trial'))")
     if(!columns.has('payment_status')) db.exec("ALTER TABLE lessons ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK(payment_status IN ('unpaid','paid'))")
+    if(!columns.has('color'))db.exec("ALTER TABLE lessons ADD COLUMN color TEXT NOT NULL DEFAULT 'auto' CHECK(color IN ('auto','blue','green','amber','rose','violet','teal'))")
+    if(!columns.has('series_id'))db.exec('ALTER TABLE lessons ADD COLUMN series_id TEXT')
     if(!columns.has('revision'))db.exec('ALTER TABLE lessons ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1)')
     if(!columns.has('price_cents'))db.exec('ALTER TABLE lessons ADD COLUMN price_cents INTEGER CHECK(price_cents IS NULL OR (typeof(price_cents)=\'integer\' AND price_cents BETWEEN 0 AND 100000000))')
     if(!columns.has('payout_cents'))db.exec("ALTER TABLE lessons ADD COLUMN payout_cents INTEGER CHECK(payout_cents IS NULL OR (typeof(payout_cents)='integer' AND payout_cents BETWEEN 0 AND 100000000))")
@@ -152,6 +159,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     CREATE TRIGGER IF NOT EXISTS lesson_amount_update BEFORE UPDATE OF price_cents,payout_cents ON lessons WHEN (NEW.price_cents IS NOT NULL AND (typeof(NEW.price_cents)!='integer' OR NEW.price_cents NOT BETWEEN 0 AND 100000000)) OR (NEW.payout_cents IS NOT NULL AND (typeof(NEW.payout_cents)!='integer' OR NEW.payout_cents NOT BETWEEN 0 AND 100000000)) BEGIN SELECT RAISE(ABORT,'invalid lesson amount'); END;`)
   db.exec(`CREATE TABLE IF NOT EXISTS availability(id TEXT PRIMARY KEY,tutor_id TEXT NOT NULL REFERENCES users(id),start TEXT NOT NULL,end TEXT NOT NULL,CHECK(start<end));
     CREATE INDEX IF NOT EXISTS availability_tutor ON availability(tutor_id,start,end);`)
+  tx(()=>{const cols=new Set(all('PRAGMA table_info(availability)').map(c=>c.name));if(!cols.has('series_id'))db.exec('ALTER TABLE availability ADD COLUMN series_id TEXT');if(!cols.has('kind'))db.exec("ALTER TABLE availability ADD COLUMN kind TEXT NOT NULL DEFAULT 'open' CHECK(kind IN ('open','blocked'))")})
+  db.exec('CREATE INDEX IF NOT EXISTS lesson_series ON lessons(series_id,start); CREATE INDEX IF NOT EXISTS availability_series ON availability(series_id,start)')
   db.exec(`CREATE TABLE IF NOT EXISTS tutor_students(tutor_id TEXT NOT NULL REFERENCES users(id), student_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(tutor_id,student_id));
     INSERT OR IGNORE INTO tutor_students SELECT DISTINCT tutor_id,student_id FROM lessons;`)
   if (!get("SELECT id FROM users WHERE role='admin' LIMIT 1")) {
@@ -162,7 +171,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   const sessionToken = req => (req.headers.cookie||'').match(/(?:^|;\s*)calendar_session=([A-Za-z0-9_-]+)/)?.[1]
   function user(req) {
     const raw = sessionToken(req)
-    const account = raw && get('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires>?',hash(raw),Date.now())
+    const account = raw && get('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires>? AND u.archived=0',hash(raw),Date.now())
     if(!account) fail(401,'Войдите в аккаунт')
     return accountView(account)
   }
@@ -185,7 +194,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   }
   const dummyHash=passwordHash(token())
   const selectLessons='SELECT l.*, t.name AS tutor_name, s.name AS student_name, l.lesson_subject AS subject FROM lessons l JOIN users t ON t.id=l.tutor_id JOIN users s ON s.id=l.student_id'
-  function saveLesson(account,data,id) {
+  function saveLesson(account,data,id,seriesId=null) {
     if(!['admin','tutor'].includes(account.role)) fail(403,'Недостаточно прав')
     return tx(()=>{
       const previous=id?get('SELECT * FROM lessons WHERE id=?',id):null
@@ -198,15 +207,23 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const input={...previous,...data}
       const tutor=clean(input.tutor_id ?? (account.role==='tutor'?account.id:undefined)), student=clean(input.student_id)
       if(account.role==='tutor'&&(tutor!==account.id||!get('SELECT 1 FROM tutor_students WHERE tutor_id=? AND student_id=?',account.id,student))) fail(403,'Ученик не закреплён за вами')
-      const lessonSubject=data.subject??previous?.lesson_subject
-      if(!previous||data.subject!==undefined||tutor!==previous.tutor_id){
-        if(!languages.includes(lessonSubject)||!JSON.parse(get("SELECT languages FROM users WHERE id=? AND role='tutor'",tutor)?.languages||'[]').includes(lessonSubject))fail(400,'Этот язык не назначен репетитору')
+      const studentSubject=get('SELECT subject FROM users WHERE id=?',student)?.subject
+      const changedStudent=!!previous&&student!==previous.student_id
+      if(changedStudent&&(previous.payment_status==='paid'||previous.receipt_received===1||data.payment_status==='paid'||data.receipt_received===1))fail(409,'Сначала сбросьте оплату и отметку чека у прежнего ученика')
+      const derive=account.role==='tutor'&&(!previous||changedStudent)&&studentSubject&&studentSubject!=='unspecified'
+      if(account.role==='tutor'&&previous&&!changedStudent&&studentSubject&&studentSubject!=='unspecified'&&data.subject!==undefined&&data.subject!==previous.lesson_subject)fail(400,'Предмет занятия уже зафиксирован')
+      if(derive&&data.subject!==undefined&&data.subject!==studentSubject)fail(400,'Предмет определяется карточкой ученика')
+      const lessonSubject=derive?studentSubject:(data.subject??(changedStudent&&studentSubject&&studentSubject!=='unspecified'?studentSubject:previous?.lesson_subject)??(studentSubject==='unspecified'?undefined:studentSubject))
+      if(!previous||changedStudent||data.subject!==undefined||tutor!==previous.tutor_id){
+        if(!languages.includes(lessonSubject)||!JSON.parse(get("SELECT languages FROM users WHERE id=? AND role='tutor' AND archived=0",tutor)?.languages||'[]').includes(lessonSubject))fail(400,'Этот язык не назначен репетитору')
       }
-      const title=previous&&data.subject===undefined?previous.title:labels[lessonSubject]
+      const title=previous&&!changedStudent&&data.subject===undefined?previous.title:labels[lessonSubject]
       if(account.role!=='admin'&&financialKeys.some(key=>Object.hasOwn(data,key)))fail(403,'Тарифы изменяет только администратор')
       const defaults=get('SELECT default_price_cents,default_payout_cents FROM users WHERE id=?',tutor)
       const price=amount(Object.hasOwn(data,'price_cents')?data.price_cents:previous?previous.price_cents:defaults?.default_price_cents??null)
       const payout=amount(Object.hasOwn(data,'payout_cents')?data.payout_cents:previous?previous.payout_cents:defaults?.default_payout_cents??null)
+      const color=input.color??'auto'
+      if(!['auto','blue','green','amber','rose','violet','teal'].includes(color))fail(400,'Некорректный цвет')
       const type=input.lesson_type ?? 'regular', payment=input.payment_status ?? 'unpaid', receipt=input.receipt_received ?? 0
       if(!['regular','trial'].includes(type)) fail(400,'Некорректный тип занятия')
       if(!['paid','unpaid'].includes(payment)||![0,1].includes(receipt)) fail(400,'Некорректная отметка оплаты')
@@ -217,16 +234,30 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const end=date(input.end ?? (!previous?new Date(Date.parse(start)+60*60000).toISOString():undefined))
       if(start>=end || Date.parse(end)-Date.parse(start)>86400000) fail(400,'Проверьте длительность')
       if(!['tentative','confirmed','cancelled'].includes(status)&&status!==previous?.status) fail(400,'Некорректный статус')
-      if(get('SELECT role FROM users WHERE id=?',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=?',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
+      if(get('SELECT role FROM users WHERE id=? AND archived=0',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=? AND archived=0',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
       if(status!=='cancelled'&&get("SELECT id FROM lessons WHERE status NOT IN ('cancelled','no_show') AND id!=? AND (tutor_id=? OR student_id=?) AND start<? AND end>?",id||'',tutor,student,end,start)) fail(409,'В это время преподаватель или ученик уже занят')
       const lessonId=id||randomUUID()
-      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=?,revision=revision+1 WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,id)
-      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout)
+      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=?,color=?,revision=revision+1 WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,color,id)
+      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents,series_id,color) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,seriesId,color)
       if(account.role==='admin') run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
       const lesson=get('SELECT * FROM lessons WHERE id=?',lessonId)
       run('INSERT INTO audit(actor,action,lesson_id,before,after,created) VALUES(?,?,?,?,?,?)',account.id,id?(status==='cancelled'?'deleted':'updated'):'created',lessonId,previous?JSON.stringify(previous):null,JSON.stringify(lesson),new Date().toISOString())
       return lessonView(lesson,account)
     })
+  }
+  // Finite, explicitly dated weekly occurrences: one transaction, including conflicts.
+  function occurrences(data){
+    const repeats=data.repeats??[]
+    if(!Array.isArray(repeats)||repeats.length>51)fail(400,'Не более 52 еженедельных записей')
+    const firstStart=date(data.start),firstEnd=date(data.end??new Date(Date.parse(firstStart)+3600000).toISOString())
+    const rows=[{start:firstStart,end:firstEnd}]
+    for(const entry of repeats){
+      if(!entry||typeof entry!=='object')fail(400,'Некорректное повторение')
+      const start=date(entry.start),end=date(entry.end),delta=Date.parse(start)-Date.parse(rows.at(-1).start)
+      if(Math.abs(delta-7*86400000)>2*3600000||Math.abs((Date.parse(end)-Date.parse(start))-(Date.parse(firstEnd)-Date.parse(firstStart)))>2*3600000)fail(400,'Повторение должно быть еженедельным')
+      rows.push({start,end})
+    }
+    return rows
   }
   async function handle(req,res) {
     const url=new URL(req.url,'http://localhost'), path=url.pathname
@@ -255,12 +286,12 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const grant=get("SELECT student_id FROM student_access WHERE hash=? AND kind='share' AND expires>?",hash(clean(input.code,100)),Date.now())
       if(!grant)fail(404,'Ссылка недействительна или истекла')
       const student=get('SELECT id,name FROM users WHERE id=?',grant.student_id)
-      const lessons=all(selectLessons+' WHERE l.student_id=? ORDER BY l.start',student.id).map(({id,title,start,end,status,lesson_type,tutor_name,student_name,subject})=>({id,title,start,end,status,lesson_type,tutor_name,student_name,subject}))
+      const lessons=all(selectLessons+' WHERE l.student_id=? ORDER BY l.start',student.id).map(({id,title,start,end,status,lesson_type,tutor_name,student_name,subject,color})=>({id,title,start,end,status,lesson_type,tutor_name,student_name,subject,color}))
       return json(res,200,{student,lessons})
     }
     if(method==='POST'&&path==='/api/v1/login'){
       limit(req);const input=await body(req)
-      const account=get('SELECT * FROM users WHERE username=? AND guest=0',username(input.username))
+      const account=get('SELECT * FROM users WHERE username=? AND guest=0 AND archived=0',username(input.username))
       const ok=validPassword(password(input.password),account?.password||dummyHash)
       if(!account||!ok) fail(401,'Неверный логин или пароль')
       return login(req,res,account)
@@ -272,7 +303,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
         if(claim){
           const handle=username(input.username),pass=passwordHash(password(input.password,minPassword))
           if(get('SELECT id FROM users WHERE username=?',handle))fail(409,'Логин занят')
-          if(!get('SELECT id FROM users WHERE id=? AND guest=1',claim.student_id))fail(400,'Аккаунт уже активирован')
+          if(!get('SELECT id FROM users WHERE id=? AND guest=1 AND archived=0',claim.student_id))fail(400,'Аккаунт уже активирован')
           run('UPDATE users SET username=?,password=?,guest=0 WHERE id=?',handle,pass,claim.student_id)
           run('DELETE FROM student_access WHERE hash=?',code)
           return get('SELECT * FROM users WHERE id=?',claim.student_id)
@@ -293,9 +324,27 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       run('DELETE FROM sessions WHERE hash=?',hash(sessionToken(req)));res.setHeader('Set-Cookie',cookie('',0));return json(res,200,{ok:true})
     }
     if(method==='GET'&&path==='/api/v1/me') return json(res,200,{user:account})
-    const roster=(where='',...args)=>all("SELECT u.id,u.name,u.role,u.guest,u.subject,u.description FROM users u WHERE u.role='student' "+where+" ORDER BY u.name",...args).map(u=>({...u,tutors:all("SELECT t.id,t.name FROM users t JOIN tutor_students ts ON t.id=ts.tutor_id WHERE ts.student_id=?"+(account.role==='tutor'?' AND t.id=?':'')+" ORDER BY t.name",u.id,...(account.role==='tutor'?[account.id]:[]))}))
+    if(method==='PATCH'&&path==='/api/v1/me'){
+      const data=await body(req),old=get('SELECT name,avatar FROM users WHERE id=?',account.id)
+      const avatar=data.avatar===undefined?old.avatar:data.avatar
+      if(typeof avatar!=='string'||avatar.length>48000||(avatar&&!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(avatar)))fail(400,'Некорректная аватарка')
+      if(avatar){const [prefix,payload]=avatar.split(','),bytes=Buffer.from(payload,'base64');const valid=prefix.includes('/jpeg')?bytes[0]===255&&bytes[1]===216:prefix.includes('/png')?bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')):bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';if(!valid)fail(400,'Некорректное изображение')}
+      run('UPDATE users SET name=?,avatar=? WHERE id=?',data.name===undefined?old.name:clean(data.name),avatar,account.id)
+      return json(res,200,{user:accountView(get('SELECT * FROM users WHERE id=?',account.id))})
+    }
+    const archive=path.match(/^\/api\/v1\/(students|tutors)\/([a-f0-9-]{36})$/)
+    if(method==='DELETE'&&archive){
+      admin(account);const role=archive[1]==='students'?'student':'tutor',id=archive[2]
+      tx(()=>{
+        if(!get('SELECT id FROM users WHERE id=? AND role=? AND archived=0',id,role))fail(404,'Участник не найден')
+        if(get("SELECT id FROM lessons WHERE (student_id=? OR tutor_id=?) AND status NOT IN ('cancelled','no_show') AND end>?",id,id,new Date().toISOString()))fail(409,'Сначала перенесите или удалите будущие занятия участника')
+        run('UPDATE users SET archived=1 WHERE id=?',id);run('DELETE FROM sessions WHERE user_id=?',id);run('DELETE FROM student_access WHERE student_id=?',id)
+      })
+      return json(res,200,{ok:true})
+    }
+    const roster=(where='',...args)=>all("SELECT u.id,u.name,u.role,u.guest,u.subject,u.description,u.avatar FROM users u WHERE u.role='student' AND u.archived=0 "+where+" ORDER BY u.name",...args).map(u=>({...u,tutors:all("SELECT t.id,t.name FROM users t JOIN tutor_students ts ON t.id=ts.tutor_id WHERE ts.student_id=? AND t.archived=0"+(account.role==='tutor'?' AND t.id=?':'')+" ORDER BY t.name",u.id,...(account.role==='tutor'?[account.id]:[]))}))
     if(method==='GET'&&path==='/api/v1/users'){
-      admin(account);return json(res,200,{users:all("SELECT id,username,name,role,guest,languages,default_price_cents,default_payout_cents FROM users WHERE role!='student' ORDER BY name").map(withLanguages).concat(roster())})
+      admin(account);return json(res,200,{users:all("SELECT id,username,name,role,guest,languages,default_price_cents,default_payout_cents,avatar FROM users WHERE role!='student' AND archived=0 ORDER BY name").map(withLanguages).concat(roster())})
     }
     if(method==='GET'&&path==='/api/v1/students'){
       if(account.role==='student') fail(403,'Недостаточно прав')
@@ -309,7 +358,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const studentMatch=path.match(/^\/api\/v1\/students\/([a-f0-9-]{36})$/)
     if(method==='PATCH'&&studentMatch){
       admin(account);const data=await body(req)
-      if(!get("SELECT id FROM users WHERE id=? AND role='student'",studentMatch[1]))fail(404,'Ученик не найден')
+      if(!get("SELECT id FROM users WHERE id=? AND role='student' AND archived=0",studentMatch[1]))fail(404,'Ученик не найден')
       const old=get('SELECT subject,description FROM users WHERE id=?',studentMatch[1])
       run('UPDATE users SET subject=?,description=? WHERE id=?',data.subject===undefined?old.subject:subject(data.subject),data.description===undefined?old.description:description(data.description),studentMatch[1])
       return json(res,200,{ok:true})
@@ -318,7 +367,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       admin(account)
       const data=await body(req),name=clean(data.name),tutor=data.tutor_id==null||data.tutor_id===''?null:clean(data.tutor_id),language=subject(data.subject??'unspecified'),notes=description(data.description??'')
       const student=tx(()=>{
-        if(tutor&&get('SELECT role FROM users WHERE id=?',tutor)?.role!=='tutor')fail(400,'Выберите репетитора')
+        if(tutor&&get('SELECT role FROM users WHERE id=? AND archived=0',tutor)?.role!=='tutor')fail(400,'Выберите репетитора')
         const id=randomUUID()
         run('INSERT INTO users(id,username,name,role,password,guest,subject,description) VALUES(?,?,?,?,?,1,?,?)',id,'guest-'+id,name,'student',passwordHash(token()),language,notes)
         if(tutor)run('INSERT INTO tutor_students VALUES(?,?)',tutor,id)
@@ -329,7 +378,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const accessMatch=path.match(/^\/api\/v1\/students\/([a-f0-9-]{36})\/access$/)
     if(accessMatch&&['POST','DELETE'].includes(method)){
       admin(account)
-      const student=get("SELECT id,guest FROM users WHERE id=? AND role='student'",accessMatch[1])
+      const student=get("SELECT id,guest FROM users WHERE id=? AND role='student' AND archived=0",accessMatch[1])
       if(!student)fail(404,'Ученик не найден')
       const {kind}=await body(req)
       if(!['claim','share'].includes(kind))fail(400,'Некорректный вид доступа')
@@ -343,7 +392,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       admin(account)
       const data=await body(req),tutor=clean(data.tutor_id),student=clean(data.student_id)
       tx(()=>{
-        if(get('SELECT role FROM users WHERE id=?',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=?',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
+        if(get('SELECT role FROM users WHERE id=? AND archived=0',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=? AND archived=0',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
         run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
       })
       return json(res,201,{ok:true})
@@ -351,7 +400,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const tutorMatch=path.match(/^\/api\/v1\/tutors\/([a-f0-9-]{36})$/)
     if(method==='PATCH'&&tutorMatch){
       admin(account);const data=await body(req)
-      if(!get("SELECT id FROM users WHERE id=? AND role='tutor'",tutorMatch[1]))fail(404,'Репетитор не найден')
+      if(!get("SELECT id FROM users WHERE id=? AND role='tutor' AND archived=0",tutorMatch[1]))fail(404,'Репетитор не найден')
       const old=get('SELECT languages,default_price_cents,default_payout_cents FROM users WHERE id=?',tutorMatch[1])
       run('UPDATE users SET languages=?,default_price_cents=?,default_payout_cents=? WHERE id=?',data.languages===undefined?old.languages:JSON.stringify(tutorLanguages(data.languages)),data.default_price_cents===undefined?old.default_price_cents:amount(data.default_price_cents),data.default_payout_cents===undefined?old.default_payout_cents:amount(data.default_payout_cents),tutorMatch[1])
       return json(res,200,{ok:true})
@@ -364,27 +413,36 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       return json(res,201,{code,expires:new Date(expires).toISOString(),role})
     }
     if(method==='GET'&&path==='/api/v1/availability'){
-      if(account.role==='student') fail(403,'Недостаточно прав')
-      const slots=account.role==='admin'?all('SELECT * FROM availability ORDER BY start'):all('SELECT * FROM availability WHERE tutor_id=? ORDER BY start',account.id)
-      const busy=account.role==='admin'?all("SELECT tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show') ORDER BY start"):all("SELECT tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show') AND tutor_id=? ORDER BY start",account.id)
-      return json(res,200,{slots,free:subtractBusy(slots,busy)})
+      const slots=account.role==='admin'?all('SELECT a.* FROM availability a JOIN users u ON u.id=a.tutor_id WHERE u.archived=0 ORDER BY a.start'):all('SELECT * FROM availability WHERE tutor_id=? ORDER BY start',account.id)
+      const busy=account.role==='admin'?all("SELECT tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show') UNION ALL SELECT student_id AS tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show')"):all("SELECT ? AS tutor_id,start,end FROM lessons WHERE status NOT IN ('cancelled','no_show') AND (tutor_id=? OR student_id=?)",account.id,account.id,account.id)
+      return json(res,200,{slots,free:subtractBusy(slots.filter(s=>s.kind==='open'),busy.concat(slots.filter(s=>s.kind==='blocked')))})
     }
     const slotMatch=path.match(/^\/api\/v1\/availability\/([a-f0-9-]{36})$/)
     if((method==='POST'&&path==='/api/v1/availability')||(slotMatch&&['PATCH','DELETE'].includes(method))){
-      if(account.role!=='tutor') fail(403,'Доступность меняет только сам репетитор')
+      if(!['tutor','student'].includes(account.role))fail(403,'Свободное время меняет только его владелец')
       const data=method==='DELETE'?{}:await body(req)
       const result=tx(()=>{
         const id=slotMatch?.[1], previous=id?get('SELECT * FROM availability WHERE id=? AND tutor_id=?',id,account.id):null
-        if(id&&!previous) fail(404,'Интервал не найден')
-        if(method==='DELETE'){run('DELETE FROM availability WHERE id=?',id);return {ok:true}}
-        const start=date(data.start??previous?.start),end=date(data.end??previous?.end)
-        if(start>=end||Date.parse(end)-Date.parse(start)>86400000) fail(400,'Интервал должен быть от 1 минуты до 24 часов')
-        if(Date.parse(end)-Date.parse(start)<60000) fail(400,'Интервал должен быть не короче минуты')
-        if(get('SELECT id FROM availability WHERE tutor_id=? AND id!=? AND start<? AND end>?',account.id,id||'',end,start)) fail(409,'Интервал пересекается с существующей доступностью')
-        const key=id||randomUUID()
-        if(id)run('UPDATE availability SET start=?,end=? WHERE id=?',start,end,key)
-        else run('INSERT INTO availability VALUES(?,?,?,?)',key,account.id,start,end)
-        return {slot:get('SELECT * FROM availability WHERE id=?',key)}
+        if(id&&!previous)fail(404,'Интервал не найден')
+        if(method==='DELETE'){
+          if(url.searchParams.get('scope')==='future'&&previous.series_id)run('DELETE FROM availability WHERE tutor_id=? AND series_id=? AND start>=?',account.id,previous.series_id,previous.start)
+          else run('DELETE FROM availability WHERE id=?',id)
+          return {ok:true}
+        }
+        const kind=data.kind??previous?.kind??'open'
+        if(!['open','blocked'].includes(kind))fail(400,'Некорректный вид интервала')
+        const rows=id?[{start:date(data.start??previous.start),end:date(data.end??previous.end)}]:occurrences(data)
+        const series=rows.length>1?randomUUID():null
+        const saved=[]
+        for(const {start,end} of rows){
+          if(start>=end||Date.parse(end)-Date.parse(start)>86400000||Date.parse(end)-Date.parse(start)<60000)fail(400,'Интервал должен быть от 1 минуты до 24 часов')
+          if(get('SELECT id FROM availability WHERE tutor_id=? AND kind=? AND id!=? AND start<? AND end>?',account.id,kind,id||'',end,start))fail(409,'Интервал пересекается с существующим временем')
+          const key=id||randomUUID()
+          if(id)run('UPDATE availability SET start=?,end=?,kind=? WHERE id=?',start,end,kind,key)
+          else run('INSERT INTO availability(id,tutor_id,start,end,kind,series_id) VALUES(?,?,?,?,?,?)',key,account.id,start,end,kind,series)
+          saved.push(get('SELECT * FROM availability WHERE id=?',key))
+        }
+        return {slot:saved[0],count:saved.length}
       })
       return json(res,method==='POST'?201:200,result)
     }
@@ -393,9 +451,27 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const lessons=all(selectLessons+clause+' ORDER BY l.start',...(clause?[account.id]:[])).map(l=>lessonView(l,account))
       return json(res,200,{lessons})
     }
-    if(method==='POST'&&path==='/api/v1/lessons') return json(res,201,{lesson:saveLesson(account,await body(req))})
+    if(method==='POST'&&path==='/api/v1/lessons'){
+      const data=await body(req)
+      if(data.repeats!==undefined&&!Array.isArray(data.repeats))fail(400,'Некорректное повторение')
+      if(!data.repeats?.length)return json(res,201,{lesson:saveLesson(account,data)})
+      const rows=occurrences(data),series=randomUUID()
+      const saved=tx(()=>rows.map((row,i)=>saveLesson(account,{...data,...row,...(i?{payment_status:'unpaid',receipt_received:0}:{})},undefined,series)))
+      return json(res,201,{lesson:saved[0],count:saved.length})
+    }
     const match=path.match(/^\/api\/v1\/lessons\/([a-f0-9-]{36})$/)
-    if(method==='DELETE'&&match){const revision=req.headers['if-match'];return json(res,200,{lesson:saveLesson(account,{status:'cancelled',...(revision===undefined?{}:{revision:Number(revision)})},match[1])})}
+    if(method==='DELETE'&&match){
+      const revision=req.headers['if-match']
+      const data={status:'cancelled',...(revision===undefined?{}:{revision:Number(revision)})}
+      const lesson=tx(()=>{
+        const first=saveLesson(account,data,match[1])
+        if(url.searchParams.get('scope')==='future'&&first.series_id){
+          for(const row of all("SELECT id FROM lessons WHERE series_id=? AND start>=? AND status!='cancelled' AND id!=?",first.series_id,first.start,first.id))saveLesson(account,{status:'cancelled'},row.id)
+        }
+        return first
+      })
+      return json(res,200,{lesson})
+    }
     if(method==='PATCH'&&match) return json(res,200,{lesson:saveLesson(account,await body(req),match[1])})
     fail(404,'Не найдено')
   }

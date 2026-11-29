@@ -57,7 +57,7 @@ test('role isolation, invite lifecycle, conflicts, audit-safe cancellation and l
   const slot=await request('availability','POST',window,tutor.cookie)
   assert.equal(slot.status,201)
   assert.equal((await request('availability','POST',window,tutor.cookie)).status,409)
-  assert.equal((await request('availability','GET',undefined,student.cookie)).status,403)
+  assert.equal((await request('availability','GET',undefined,student.cookie)).status,200)
   const availability=await request('availability','GET',undefined,admin.cookie)
   assert.equal(availability.data.free.length,2)
   assert.equal(availability.data.free[0].end,payload.start)
