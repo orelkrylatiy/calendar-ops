@@ -242,7 +242,7 @@ function eventCalendarDate(value, allDay, zone) {
 }
 function calendarColors() {
   return Object.fromEntries(calendars.map(item => [item.id, {
-    colorName: item.name,
+    colorName: item.id,
     lightColors: { main: item.color, container: item.color + '22', onContainer: '#171717' },
     darkColors: { main: item.color, container: '#252a34', onContainer: '#f5f5f5' }
   }]))
