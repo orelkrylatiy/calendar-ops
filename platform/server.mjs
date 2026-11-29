@@ -194,8 +194,9 @@ export function createApp({
           const start = String(row.start), end = String(row.end)
           if (!Number.isFinite(Date.parse(start)) || !Number.isFinite(Date.parse(end)) || start >= end) continue
           const stamp = now()
+          const title = typeof row.title === 'string' && row.title.trim() ? row.title.trim().slice(0, 200) : 'Событие'
           run("INSERT OR IGNORE INTO events(id,calendar_id,user_id,title,description,location,start,end,all_day,color,timezone,revision,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,'UTC',1,'legacy',?,?)",
-            'legacy-' + row.id, archive.id, ownerId, clean(row.title || 'Событие', 200), 'Перенесено из предыдущей версии календаря', '', new Date(start).toISOString(), new Date(end).toISOString(), /^#[0-9a-f]{6}$/i.test(row.color || '') ? row.color : archive.color, stamp, stamp)
+            'legacy-' + row.id, archive.id, ownerId, title, 'Перенесено из предыдущей версии календаря', '', new Date(start).toISOString(), new Date(end).toISOString(), /^#[0-9a-f]{6}$/i.test(row.color || '') ? row.color : archive.color, stamp, stamp)
         }
       }
       run('INSERT INTO app_migrations(name,applied_at) VALUES(?,?)', 'legacy-lessons-to-calendar-v1', now())
