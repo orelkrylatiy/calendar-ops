@@ -24,7 +24,7 @@ test('Google OAuth connects and selected calendars import and export events', as
     if (String(url).includes('/events') && options.method === 'POST') {
       return new Response(JSON.stringify({ error: { message: 'Event ID already exists' } }), { status: 409 })
     }
-    if (String(url).includes('/events/') && options.method === 'GET') {
+    if (String(url).includes('/events/') && (options.method || 'GET') === 'GET') {
       return new Response(JSON.stringify({ id: String(url).split('/').pop(), etag: '"existing-etag"', updated: new Date().toISOString() }), { status: 200 })
     }
     if (String(url).includes('/events/') && options.method === 'PATCH') {
