@@ -285,6 +285,7 @@ function createEventDialog(existing = null, suggestedStart = null, suggestedEnd 
   const form = el('form', { class: 'form event-form' })
   const dialog = el('dialog', { class: 'dialog event-dialog' })
   const calendarSelect = select('calendar_id', calendars.map(item => [item.id, item.name]), existing?.calendar_id || defaultCalendar.id)
+  if (existing?.google_event_id) calendarSelect.disabled = true
   const allDay = el('input', { type: 'checkbox', name: 'all_day', checked: !!existing?.all_day })
   const timedFields = el('div', { class: 'time-fields' },
     field('Начало', el('input', { name: 'start_time', type: 'datetime-local', value: timedStartValue, required: '' })),
@@ -300,6 +301,7 @@ function createEventDialog(existing = null, suggestedStart = null, suggestedEnd 
     el('div', { class: 'dialog-heading' }, el('div', {}, el('p', { class: 'eyebrow' }, existing ? 'EDIT EVENT' : 'NEW EVENT'), el('h2', {}, existing ? 'Изменить событие' : 'Новое событие')), button('×', () => dialog.close(), 'icon')),
     field('Название', el('input', { name: 'title', maxlength: '200', value: existing?.title || '', placeholder: 'Например, Встреча', required: '', autofocus: '' })),
     field('Календарь', calendarSelect),
+    existing?.google_event_id ? el('p', { class: 'muted' }, 'Событие связано с Google Calendar. Перемещайте его в Google и затем синхронизируйте.') : null,
     field('Место', el('input', { name: 'location', maxlength: '300', value: existing?.location || '', placeholder: 'Необязательно' })),
     field('Описание', el('textarea', { name: 'description', maxlength: '5000', rows: '3', placeholder: 'Заметки к событию' }, existing?.description || '')),
     el('label', { class: 'checkbox-line' }, allDay, 'Весь день'),
