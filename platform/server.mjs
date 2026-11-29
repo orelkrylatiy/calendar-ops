@@ -324,6 +324,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const data=await body(req),old=get('SELECT name,avatar FROM users WHERE id=?',account.id)
       const avatar=data.avatar===undefined?old.avatar:data.avatar
       if(typeof avatar!=='string'||avatar.length>48000||(avatar&&!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(avatar)))fail(400,'Некорректная аватарка')
+      if(avatar){const [prefix,payload]=avatar.split(','),bytes=Buffer.from(payload,'base64');const valid=prefix.includes('/jpeg')?bytes[0]===255&&bytes[1]===216:prefix.includes('/png')?bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')):bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP';if(!valid)fail(400,'Некорректное изображение')}
       run('UPDATE users SET name=?,avatar=? WHERE id=?',data.name===undefined?old.name:clean(data.name),avatar,account.id)
       return json(res,200,{user:accountView(get('SELECT * FROM users WHERE id=?',account.id))})
     }

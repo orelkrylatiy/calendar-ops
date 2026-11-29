@@ -17,6 +17,9 @@ test('profiles, personal availability, weekly atomic series, derived subjects an
   const tid=teacher.data.user.id,sid=student.data.user.id
   assert.equal((await req('me','PATCH',{name:'New name'},student.cookie)).data.user.name,'New name')
   assert.equal((await req('me','PATCH',{avatar:'data:image/svg+xml;base64,abc'},student.cookie)).status,400)
+  const avatar='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a4xkAAAAASUVORK5CYII='
+  assert.equal((await req('me','PATCH',{avatar},student.cookie)).status,200)
+  assert.equal((await req('me','GET',undefined,student.cookie)).data.user.avatar,avatar)
   assert.equal((await req('students/'+sid,'PATCH',{subject:'english'},admin)).status,200)
   assert.equal((await req('assignments','POST',{student_id:sid,tutor_id:tid},admin)).status,201)
   const day=(n,h)=>new Date(Date.UTC(2032,0,1+n, h)).toISOString()
