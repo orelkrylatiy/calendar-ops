@@ -2,7 +2,7 @@ import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto'
 import { mkdirSync, readFileSync, statSync } from 'node:fs'
-import { dirname, resolve, extname, sep } from 'node:path'
+import { dirname, resolve, extname, sep, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -96,8 +96,9 @@ export function createApp({
   googleRedirectUri = process.env.GOOGLE_REDIRECT_URI || '',
   fetchImpl = globalThis.fetch
 } = {}) {
-  if (dbPath !== ':memory:') mkdirSync(dirname(resolve(dbPath)), { recursive: true, mode: 0o700 })
-  const db = new DatabaseSync(dbPath)
+  const databasePath = dbPath === ':memory:' ? dbPath : (isAbsolute(dbPath) ? dbPath : resolve(here, dbPath))
+  if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 })
+  const db = new DatabaseSync(databasePath)
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
   db.exec("CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,username TEXT UNIQUE NOT NULL,name TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'admin',password TEXT NOT NULL);")
   db.exec('CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);')
