@@ -68,9 +68,8 @@ describe('Calendar Ops personal calendar', () => {
     cy.contains('.sx__calendar-wrapper', 'Офлайн событие').should('exist')
 
     cy.intercept('POST', '/api/v1/logout', { forceNetworkError: true }).as('offlineLogout')
-    cy.viewport(1440, 900)
     cy.on('window:confirm', () => true)
-    cy.contains('button', 'Выйти').click()
+    cy.contains('.mobile-nav button', 'Выйти').click()
     cy.wait('@offlineLogout')
     cy.get('input[name=username]').should('be.visible')
     cy.reload()
