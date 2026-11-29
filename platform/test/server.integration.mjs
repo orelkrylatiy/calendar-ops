@@ -66,6 +66,14 @@ test('personal calendars, event CRUD, idempotent offline sync and public sharing
   assert.equal(allDay.status, 201)
   assert.equal(allDay.data.event.all_day, true)
 
+  const disposable = await app.request('events', 'POST', {
+    calendar_id: personal.id, title: 'Delete me', start: '2026-12-06T10:00:00.000Z', end: '2026-12-06T11:00:00.000Z'
+  }, cookie)
+  const deleteMutation = { mutation_id: randomUUID(), op: 'delete', event_id: disposable.data.event.id, base_revision: 1 }
+  assert.equal((await app.request('sync', 'POST', { changes: [deleteMutation] }, cookie)).data.results[0].ok, true)
+  const repeatedDelete = { ...deleteMutation, mutation_id: randomUUID() }
+  assert.equal((await app.request('sync', 'POST', { changes: [repeatedDelete] }, cookie)).data.results[0].ok, true)
+
   const mutation = {
     mutation_id: randomUUID(), op: 'create', event_id: randomUUID(),
     event: { id: '', calendar_id: personal.id, title: 'Offline event', start: '2026-12-02T10:00:00.000Z', end: '2026-12-02T11:00:00.000Z', timezone: 'UTC' }
