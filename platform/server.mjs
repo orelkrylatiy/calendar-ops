@@ -686,7 +686,7 @@ export function createApp({
         const local = requestedLocal || previousLocal
         if (existing && local && local.id !== existing.local_calendar_id) {
           const linkedEvents = get('SELECT count(*) AS count FROM events WHERE user_id=? AND calendar_id=?', account.id, existing.local_calendar_id)?.count || 0
-          if (linkedEvents) fail(409, 'В этом календаре уже есть синхронизированные события. Сначала переместите их в Google Calendar')
+          if (linkedEvents) fail(409, 'В этом локальном календаре уже есть события. Сначала переместите их или выберите другой календарь')
         }
         return { external, remoteCalendar, summary, local, timezone: remoteCalendar.timeZone || item.timezone || 'UTC' }
       })
