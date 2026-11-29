@@ -11,8 +11,8 @@ const embed=location.pathname==='/embed'
 const shared=location.pathname==='/schedule'
 const fullscreen=location.pathname==='/calendar'
 let theme=localStorage.getItem('calendar-ops-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')
-let gridHeight=Number(localStorage.getItem('calendar-ops-grid-height'))||1000
-gridHeight=Math.max(600,Math.min(2200,gridHeight))
+let gridHeight=Number(localStorage.getItem('calendar-ops-grid-density-v2'))||1440
+let compactEditor=localStorage.getItem('calendar-ops-editor')==='compact',peopleView=localStorage.getItem('calendar-ops-people')||'cards'
 let minPassword=6, availabilityOpen=false, filtersOpen=false, suppressClickUntil=0
 const applyTheme=()=>{document.documentElement.dataset.theme=theme}
 applyTheme()
@@ -24,7 +24,7 @@ const statusOf=l=>l.status==='tentative'?'tentative':'confirmed'
 const activeLesson=l=>!['cancelled','no_show'].includes(l.status)
 const occurred=l=>activeLesson(l)&&Date.parse(l.end)<=Date.now()
 const lessonTypes={regular:'Обычное',trial:'Пробное'}
-const subjects={unspecified:'Не указан',slovak:'Словацкий язык',italian:'Итальянский язык',german:'Немецкий язык',english:'Английский язык',spanish:'Испанский язык'}
+const subjects={unspecified:'Не указан',slovak:'Словацкий язык',italian:'Итальянский язык',german:'Немецкий язык',english:'Английский язык',spanish:'Испанский язык',slavic:'Славянские языки'}
 const languages={...Object.fromEntries(Object.entries(subjects).filter(([id])=>id!=='unspecified')),slavic:'Славянские языки'}
 const subjectLabel=value=>languages[value]||subjects.unspecified
 const languageChecks=(selected=[])=>el('fieldset',{class:'payment-panel'},el('legend',{},'Языки репетитора'),Object.entries(languages).map(([id,label])=>el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'languages',value:id,...(selected.includes(id)?{checked:''}:{})}),label)))
@@ -37,10 +37,9 @@ const toCents=value=>{if(value==='')return null;if(!/^\d+(?:\.\d{1,2})?$/.test(v
 const paymentOf=l=>l.payment_status==='paid'?'paid':'unpaid'
 const durationOf=l=>Math.round((Date.parse(l.end)-Date.parse(l.start))/60000)
 const canEdit=()=>!!account&&['admin','tutor'].includes(account.role)&&!offline&&!embed&&!shared
-const resetFilters=()=>{statsTutor='';statsSubject='';statsStudent='';selectedTutor='';selectedStudent='';selectedStatus='';selectedPayment='';selectedType='';selectedDate=null;availabilityMode=false;availabilityOpen=false;filtersOpen=false;calendarView=null;availabilityPrompted=false}
+const resetFilters=()=>{statsTutor='';statsSubject='';statsStudent='';selectedTutor='';selectedStudent='';selectedStatus='';selectedPayment='';selectedType='';selectedDate=null;availabilityMode=false;availabilityOpen=false;filtersOpen=false;calendarView=null}
 const CACHE='calendar-ops-snapshot-v2'
 try{localStorage.removeItem('calendar-ops-snapshot-v1');localStorage.removeItem('calendar-ops-snapshot-v1-enabled')}catch{}
-let availabilityPrompted=false
 let statsMonth=new Date().getFullYear()+'-'+String(new Date().getMonth()+1).padStart(2,'0'),statsTutor='',statsSubject='',statsStudent=''
 let account=null, lessons=[], users=[], calendar=null, offline=false, view='calendar', selectedTutor='', selectedStudent='', selectedStatus='', selectedPayment='', selectedType='', slots=[], freeSlots=[], availabilityMode=false, selectedDate=null, calendarView=null, controls=null, authMode='login'
 const el=(tag,attrs={},...children)=>{
@@ -104,7 +103,7 @@ const visible=(withStatus=true)=>lessons.filter(l=>activeLesson(l)&&(!selectedTu
 const tutorOptions=()=>account?.role==='tutor'?[[account.id,account.name]]:users.filter(u=>u.role==='tutor').map(u=>[u.id,u.name])
 const studentOptions=()=>{
   const roster=new Map(users.filter(u=>u.role==='student').map(u=>[u.id,u.name]))
-  for(const l of lessons)if(!roster.has(l.student_id))roster.set(l.student_id,l.student_name)
+  if(offline)for(const l of lessons)if(!roster.has(l.student_id))roster.set(l.student_id,l.student_name)
   return [...roster].sort((a,b)=>a[1].localeCompare(b[1],'ru'))
 }
 function statusBadge(status){return el('span',{class:'status-badge status-'+status},el('span',{class:'status-dot','aria-hidden':'true'}),statuses[status])}
@@ -127,32 +126,38 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
   if(!canEdit()){if(lesson)lessonDetails(lesson);return}
   if(!tutorOptions().length){notice('Сначала добавьте репетитора в разделе «Участники».');return}
   if(!studentOptions().length){if(account.role==='tutor')notice('Попросите администратора закрепить ученика.');else studentDialog();return}
-  const dialog=el('dialog',{class:'dialog'})
+  const dialog=el('dialog',{class:'dialog lesson-editor'+(compactEditor?' compact-editor':'')})
   const next=slot!=null?new Date(slot):new Date(Math.ceil((Date.now()+3600000)/1800000)*1800000)
   const start=lesson?.start||next.toISOString(),end=lesson?.end||new Date(exact&&slotEnd?Date.parse(slotEnd):next.getTime()+3600000).toISOString()
-  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},lesson?'Изменить занятие':'Новое занятие'),button('×',()=>dialog.close(),'icon')),
+  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},lesson?'Изменить занятие':'Новое занятие'),button(compactEditor?'Развернуть':'Компактно',()=>{compactEditor=!compactEditor;localStorage.setItem('calendar-ops-editor',compactEditor?'compact':'full');dialog.classList.toggle('compact-editor',compactEditor);form.querySelector('.editor-switch').textContent=compactEditor?'Развернуть':'Компактно'},'editor-switch'),button('×',()=>dialog.close(),'icon')),
     account.role==='admin'?field('Репетитор',select('tutor_id',tutorOptions(),lesson?.tutor_id||selectedTutor||tutorOptions()[0][0])):null,
-    field('Язык занятия',select('subject',[])),
-    field('Ученик',select('student_id',studentOptions(),lesson?.student_id||selectedStudent||studentOptions()[0][0])),
+    field('Ученик',select('student_id',studentOptions().some(([id])=>id===lesson?.student_id)||!lesson?studentOptions():[[lesson.student_id,lesson.student_name],...studentOptions()],lesson?.student_id||selectedStudent||studentOptions()[0][0])),
+    field('Предмет',select('subject',[])),el('p',{class:'subject-tag muted'}),
     field('Тип занятия',select('lesson_type',Object.entries(lessonTypes),lesson?typeOf(lesson):'regular')),
     field('Продолжительность',select('duration_preset',[['30','30 минут'],['45','45 минут'],['60','60 минут'],['90','90 минут'],['custom','Своя продолжительность']],lesson&&![30,45,60,90].includes(durationOf(lesson))?'custom':String(lesson?durationOf(lesson):[30,45,60,90].includes((Date.parse(end)-Date.parse(start))/60000)?(Date.parse(end)-Date.parse(start))/60000:'custom'))),
     field('Дата занятия',input('lesson_date','date',{value:localInput(start).slice(0,10)})),
     el('div',{class:'date-fields'},field('Начало (24 ч)',input('start','text',{value:localInput(start).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'09:00',maxlength:'5'})),field('Конец (24 ч)',input('end','text',{value:localInput(end).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'10:00',maxlength:'5'}))),
     el('p',{class:'form-hint'},'Если конец раньше начала, занятие заканчивается на следующий день.'),
+    !lesson?repeatFields():lesson.series_id?el('p',{class:'form-hint'},'Еженедельная серия · изменение только этого занятия'):null,
     field('Статус занятия',select('status',Object.entries(statuses),lesson?statusOf(lesson):'tentative')),el('p',{class:'form-hint'},'Предварительное занятие резервирует время.'),
     el('fieldset',{class:'payment-panel'},el('legend',{},'Оплата'),account.role==='admin'?field('Стоимость занятия, ₽',moneyInput('price_cents',lesson?.price_cents)):null,account.role==='admin'?field('Выплата репетитору, ₽',moneyInput('payout_cents',lesson?.payout_cents)):null,field('Статус оплаты',select('payment_status',Object.entries(paymentStatuses),lesson?paymentOf(lesson):'unpaid')),el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'receipt_received',value:'1',...(lesson?.receipt_received===1?{checked:''}:{})}),'Чек получен'),el('p',{class:'form-hint'},'Ручная отметка, не банковское подтверждение.')),
     el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
   if(account.role==='tutor'&&lesson){if(paymentOf(lesson)==='paid')form.elements.payment_status.querySelector('option[value=unpaid]').disabled=true;if(lesson.receipt_received===1)form.elements.receipt_received.disabled=true}
   const tutorField=form.elements.tutor_id, subjectField=form.elements.subject
   const syncLanguages=()=>{
-    const current=subjectField.value||lesson?.subject||''
-    const opts=tutorLanguageOptions(tutorField?.value||account.id)
+    const student=users.find(u=>u.id===form.elements.student_id.value),assigned=student?.subject,known=assigned&&assigned!=='unspecified'
+    const sameStudent=lesson&&lesson.student_id===form.elements.student_id.value
+    const current=account.role==='tutor'&&known&&!sameStudent?assigned:subjectField.value|| (sameStudent?lesson.subject:assigned)||''
+    let opts=tutorLanguageOptions(tutorField?.value||account.id)
+    if(account.role==='tutor'&&known&&!sameStudent)opts=opts.filter(([id])=>id===assigned)
     if(lesson&&lesson.tutor_id===(tutorField?.value||account.id)&&!opts.some(([id])=>id===lesson.subject))opts.unshift([lesson.subject,subjectLabel(lesson.subject)+' (история)'])
     subjectField.replaceChildren(...opts.map(([id,label])=>el('option',{value:id},label)))
     subjectField.value=opts.some(([id])=>id===current)?current:opts[0]?.[0]||''
-    subjectField.setCustomValidity(opts.length?'':'Администратор должен назначить языки репетитору')
+    subjectField.setCustomValidity(opts.length?'':'Предмет ученика не назначен репетитору. Обратитесь к администратору.')
+    const auto=account.role==='tutor'&&known&&opts.length===1
+    subjectField.closest('label').hidden=auto;form.querySelector('.subject-tag').textContent=auto?'Предмет · '+subjectLabel(subjectField.value):''
   }
-  tutorField?.addEventListener('change',syncLanguages);syncLanguages()
+  tutorField?.addEventListener('change',syncLanguages);form.elements.student_id.addEventListener('change',()=>{subjectField.value='';syncLanguages()});syncLanguages()
   const syncRates=()=>{if(lesson||account.role!=='admin')return;const tutor=users.find(u=>u.id===tutorField.value);form.elements.price_cents.value=tutor?.default_price_cents==null?'':String(tutor.default_price_cents/100);form.elements.payout_cents.value=tutor?.default_payout_cents==null?'':String(tutor.default_payout_cents/100)}
   tutorField?.addEventListener('change',syncRates);syncRates()
   const dayField=form.elements.lesson_date,startField=form.elements.start,endField=form.elements.end,preset=form.elements.duration_preset
@@ -165,19 +170,21 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
   endField.addEventListener('change',()=>{const diff=endTime()-startTime();if(diff>0){duration=diff;syncPreset()}})
   preset.addEventListener('change',()=>{if(preset.value!=='custom'){duration=Number(preset.value)*60000;syncEnd()}else endField.focus()})
   form.addEventListener('submit',async e=>{e.preventDefault();const submit=form.querySelector('button[type=submit]');submit.disabled=true;try{
-    const data=Object.fromEntries(new FormData(form));delete data.duration_preset;delete data.lesson_date;data.receipt_received=form.elements.receipt_received.checked?1:0;data.start=startTime().toISOString();data.end=endTime().toISOString();if(lesson&&data.subject===lesson.subject&&(!data.tutor_id||data.tutor_id===lesson.tutor_id))delete data.subject
+    const data=Object.fromEntries(new FormData(form));delete data.repeat_weeks;delete data.repeat_weekly;delete data.duration_preset;delete data.lesson_date;data.receipt_received=form.elements.receipt_received.checked?1:0;data.start=startTime().toISOString();data.end=endTime().toISOString();if(lesson&&data.subject===lesson.subject&&(!data.tutor_id||data.tutor_id===lesson.tutor_id))delete data.subject
     if(account.role==='admin'){data.price_cents=toCents(data.price_cents);data.payout_cents=toCents(data.payout_cents)}
     if(lesson)data.revision=lesson.revision
+    else data.repeats=weeklyRepeats(form,data.start,data.end)
     if(lesson&&data.payment_status===paymentOf(lesson))delete data.payment_status
     if(lesson&&data.receipt_received===(lesson.receipt_received??0))delete data.receipt_received
     await api('lessons'+(lesson?'/'+lesson.id:''),lesson?'PATCH':'POST',data);dialog.close();await refresh()
   }catch(error){form.querySelector('[role=alert]').textContent=error.message}finally{submit.disabled=false}})
   if(lesson)form.append(button('Обновить данные занятия',async()=>{dialog.close();await refresh()}))
-  if(lesson&&paymentOf(lesson)!=='paid'&&lesson.receipt_received!==1)form.append(button('Удалить занятие',async()=>{if(!window.confirm('Удалить занятие из расписания?'))return;try{await api('lessons/'+lesson.id,'DELETE',undefined,{'If-Match':String(lesson.revision)});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}}))
+  if(lesson&&paymentOf(lesson)!=='paid'&&lesson.receipt_received!==1)form.append(button('Удалить занятие',async()=>{deleteChoice(lesson.series_id,'занятие',async scope=>{try{await api('lessons/'+lesson.id+'?scope='+scope,'DELETE',undefined,{'If-Match':String(lesson.revision)});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}})}))
   dialog.append(form);openDialog(dialog)
 }
-const canAvailability=()=>account?.role==='tutor'&&!offline&&!embed
-const showAvailability=()=>!embed&&!offline&&(account?.role==='tutor'||(account?.role==='admin'&&!!selectedTutor))
+const canAvailability=()=>['tutor','student'].includes(account?.role)&&!offline&&!embed&&!shared
+const showAvailability=()=>!embed&&!offline&&!shared&&(availabilityOpen||availabilityMode)&&(canAvailability()||(account?.role==='admin'&&!!selectedTutor))
+const canGrid=()=>canEdit()||availabilityMode&&canAvailability()
 function attachOffsets(form){
   for(const name of ['start','end']){
     const node=form.elements[name],label=node.closest('label').querySelector('span'),base=label.textContent
@@ -185,31 +192,60 @@ function attachOffsets(form){
     node.addEventListener('input',update);node.addEventListener('change',update);update()
   }
 }
-function slotDialog(slot=null,at=null,until=null,required=false){
+function repeatFields(){
+  const check=el('input',{type:'checkbox',name:'repeat_weekly'}),weeks=el('input',{type:'number',name:'repeat_weeks',min:'2',max:'52',value:'12',disabled:true})
+  check.addEventListener('change',()=>{weeks.disabled=!check.checked})
+  return el('fieldset',{class:'payment-panel repeat-fields'},el('legend',{},'Повторение'),el('label',{class:'receipt-option'},check,'Каждую неделю'),field('Количество недель (включая первую)',weeks))
+}
+function weeklyRepeats(form,start,end){
+  if(!form.elements.repeat_weekly?.checked)return []
+  const count=Number(form.elements.repeat_weeks.value);if(!Number.isInteger(count)||count<2||count>52)throw new Error('Выберите от 2 до 52 недель')
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'
+  const a=Temporal.Instant.from(start).toZonedDateTimeISO(zone),b=Temporal.Instant.from(end).toZonedDateTimeISO(zone)
+  return Array.from({length:count-1},(_,i)=>({start:new Date(a.add({weeks:i+1}).epochMilliseconds).toISOString(),end:new Date(b.add({weeks:i+1}).epochMilliseconds).toISOString()}))
+}
+function deleteChoice(series,noun,action){
+  const dialog=el('dialog',{class:'dialog details-dialog'})
+  const perform=async scope=>{dialog.close();await action(scope)}
+  dialog.append(el('div',{class:'dialog-head'},el('h2',{},'Удалить '+noun+'?'),button('×',()=>dialog.close(),'icon')),el('p',{class:'muted'},series?'Выберите, удалить только эту запись или также все последующие в серии.':'Запись будет удалена из расписания.'),el('div',{class:'delete-options'},button('Только эту запись',()=>perform('one'),'secondary'),series?button('Эту и все следующие',()=>perform('future'),'primary'):null,button('Отмена',()=>dialog.close(),'secondary')))
+  openDialog(dialog)
+}
+function slotDialog(slot=null,at=null,until=null){
   if(!canAvailability())return
-  const dialog=el('dialog',{class:'dialog'})
-  const rounded=new Date(at??Date.now());rounded.setMinutes(0,0,0);if(at===null&&rounded.getTime()<Date.now())rounded.setHours(rounded.getHours()+1)
-  const start=slot?.start||new Date(until?at:rounded).toISOString()
-  const end=slot?.end||new Date(until??Date.parse(start)+3600000).toISOString()
-  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},slot?'Изменить доступность':required?'Укажите первое свободное время':'Добавить свободное время'),required?null:button('×',()=>dialog.close(),'icon')),
-    field('Начало',input('start','datetime-local',{value:localInput(start)})),field('Конец',input('end','datetime-local',{value:localInput(end)})),el('p',{class:'form-hint'},'Задайте период, когда можете проводить занятия. Записанные уроки автоматически исключаются из свободного времени.'),el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить доступность'))
+  const dialog=el('dialog',{class:'dialog lesson-editor'+(compactEditor?' compact-editor':'')})
+  const rounded=new Date(at??Date.now());if(at==null){rounded.setMinutes(0,0,0);if(rounded.getTime()<Date.now())rounded.setHours(rounded.getHours()+1)}
+  const start=slot?.start||rounded.toISOString(),end=slot?.end||new Date(until??Date.parse(start)+3600000).toISOString()
+  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},slot?'Изменить интервал':'Свободное время'),button(compactEditor?'Развернуть':'Компактно',()=>{compactEditor=!compactEditor;localStorage.setItem('calendar-ops-editor',compactEditor?'compact':'full');dialog.classList.toggle('compact-editor',compactEditor);form.querySelector('.editor-switch').textContent=compactEditor?'Развернуть':'Компактно'},'editor-switch'),button('×',()=>dialog.close(),'icon')),
+    field('Тип интервала',select('kind',[['open','Свободен'],['blocked','Занят / закрыт']],slot?.kind||'open')),
+    field('Начало',input('start','datetime-local',{value:localInput(start)})),field('Конец',input('end','datetime-local',{value:localInput(end)})),!slot?repeatFields():slot.series_id?el('p',{class:'form-hint'},'Еженедельная серия · изменение только этого интервала'):null,el('p',{class:'form-hint'},'Занятия и закрытые интервалы исключаются из свободного времени.'),el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить доступность'))
   attachOffsets(form)
-  if(required){dialog.setAttribute('data-required','');dialog.addEventListener('cancel',e=>e.preventDefault())}
-  const update=async(method,data)=>{try{await api('availability'+(slot?'/'+slot.id:''),method,data);dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}}
-  form.addEventListener('submit',async e=>{e.preventDefault();const submit=form.querySelector('button[type=submit]');submit.disabled=true;try{if(required&&new Date(form.elements.end.value).getTime()<=Date.now()){form.querySelector('[role=alert]').textContent='Выберите будущий интервал';return}await update(slot?'PATCH':'POST',{start:new Date(form.elements.start.value).toISOString(),end:new Date(form.elements.end.value).toISOString()})}finally{submit.disabled=false}})
-  if(slot)form.append(button('Удалить интервал',()=>update('DELETE'),'secondary'))
+  const update=async(method,data,scope='one')=>{try{await api('availability'+(slot?'/'+slot.id:'' )+(method==='DELETE'?'?scope='+scope:''),method,data);dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}}
+  form.addEventListener('submit',async e=>{e.preventDefault();const submit=form.querySelector('button[type=submit]');submit.disabled=true;try{const start=new Date(form.elements.start.value).toISOString(),end=new Date(form.elements.end.value).toISOString();await update(slot?'PATCH':'POST',{start,end,kind:form.elements.kind.value,repeats:weeklyRepeats(form,start,end)})}catch(error){form.querySelector('[role=alert]').textContent=error.message}finally{submit.disabled=false}})
+  if(slot)form.append(button('Удалить интервал',()=>deleteChoice(slot.series_id,'интервал',scope=>update('DELETE',undefined,scope)),'secondary'))
   dialog.append(form);openDialog(dialog)
 }
-function maybePromptAvailability(){if(canAvailability()&&!availabilityPrompted&&!slots.some(s=>Date.parse(s.end)>Date.now())&&!document.querySelector('dialog[open]')){availabilityPrompted=true;availabilityOpen=true;render();slotDialog(null,null,null,true)}}
 function availabilityPanel(host){
-  const own=canAvailability()
-  const relevant=slots.filter(s=>own||s.tutor_id===selectedTutor)
-  const free=freeSlots.filter(s=>own||s.tutor_id===selectedTutor)
-  const panel=el('section',{class:'availability-panel'},el('div',{class:'availability-heading'},el('div',{},el('h3',{},'Доступность'),el('p',{class:'muted'},own?'Выберите интервалы, когда готовы проводить занятия.':'Свободные интервалы выбранного репетитора.')),own?button('+ Интервал',()=>slotDialog()):null,button('×',()=>{availabilityOpen=false;availabilityMode=false;render()},'icon')))
-  if(own)panel.append(button(availabilityMode?'Режим: доступность (выключить)':'Отмечать свободное время в календаре',()=>{availabilityMode=!availabilityMode;view='calendar';render()},availabilityMode?'primary':'secondary'))
+  const own=canAvailability(),owner=own?account.id:selectedTutor
+  const relevant=slots.filter(s=>s.tutor_id===owner&&Date.parse(s.end)>Date.now())
+  const free=freeSlots.filter(s=>s.tutor_id===owner&&Date.parse(s.end)>Date.now())
+  const panel=el('section',{class:'availability-panel'},el('div',{class:'availability-heading'},el('div',{},el('h3',{},own?'Моё свободное время':'Свободное время репетитора'),el('p',{class:'muted'},own?'Выделите время в календаре или добавьте интервал.':'Занятия уже исключены из свободных интервалов.')),own?button('+ Интервал',()=>slotDialog()):null,button('×',()=>{availabilityOpen=false;availabilityMode=false;render()},'icon')))
+  if(own)panel.append(button(availabilityMode?'Завершить выбор':'Выделять на календаре',()=>{availabilityMode=!availabilityMode;view='calendar';render()},availabilityMode?'primary':'secondary'))
   const list=own?relevant:free
-  panel.append(el('div',{class:'availability-list'},list.length?list.map(slot=>el('div',{class:'availability-row'},el('span',{},dateRange(slot.start,slot.end)),own?button('Изменить',()=>slotDialog(slot)):button('Назначить',()=>lessonDialog(null,Date.parse(slot.start),slot.end)))):el('p',{class:'muted'},'Нет доступных интервалов.')))
+  panel.append(el('div',{class:'availability-list'},list.length?list.map(slot=>el('div',{class:'availability-row'},el('span',{},(slot.kind==='blocked'?'Закрыто · ':'')+dateRange(slot.start,slot.end)+(slot.series_id?' · ↻':'')),own?button('Изменить',()=>slotDialog(slot)):button('Назначить',()=>lessonDialog(null,Date.parse(slot.start))))):el('p',{class:'muted'},'Нет будущих интервалов.')))
   host.append(panel)
+}
+function avatarNode(user){return el('span',{class:'avatar'},user.avatar?el('img',{src:user.avatar,alt:''}):user.name.slice(0,1).toUpperCase())}
+function profileDialog(){
+  if(offline||shared||embed)return
+  const dialog=el('dialog',{class:'dialog'}),preview=avatarNode(account),file=el('input',{type:'file',accept:'image/png,image/jpeg,image/webp'})
+  let avatar=account.avatar||'',pending=false
+  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},'Мой профиль'),button('×',()=>dialog.close(),'icon')),preview,field('Имя',input('name','text',{value:account.name,maxlength:'120'})),field('Аватар',file),button('Убрать аватар',()=>{avatar='';preview.replaceChildren(account.name[0]);file.value=''}),field('Редактор',select('editor',[['full','Большая модалка'],['compact','Компактная справа']],compactEditor?'compact':'full')),field('Масштаб календаря',select('density',[['960','Компактный'],['1440','Обычный'],['1920','Крупный']],String(gridHeight))),canAvailability()?button('Моё свободное время',()=>{dialog.close();view='calendar';availabilityOpen=true;availabilityMode=true;calendarView='week';render()}):null,el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
+  file.addEventListener('change',async()=>{if(!file.files[0])return;pending=true;try{const image=await createImageBitmap(file.files[0]),canvas=document.createElement('canvas');canvas.width=96;canvas.height=96;const size=Math.min(image.width,image.height);canvas.getContext('2d').drawImage(image,(image.width-size)/2,(image.height-size)/2,size,size,0,0,96,96);image.close();avatar=canvas.toDataURL('image/jpeg',.8);preview.replaceChildren(el('img',{src:avatar,alt:''}))}catch{form.querySelector('[role=alert]').textContent='Не удалось прочитать изображение'}finally{pending=false}})
+  form.addEventListener('submit',async e=>{e.preventDefault();if(pending)return;try{await api('me','PATCH',{name:form.elements.name.value,avatar});compactEditor=form.elements.editor.value==='compact';gridHeight=Number(form.elements.density.value)||1440;localStorage.setItem('calendar-ops-editor',compactEditor?'compact':'full');localStorage.setItem('calendar-ops-grid-density-v2',String(gridHeight));dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}})
+  dialog.append(form);openDialog(dialog)
+}
+function archiveParticipant(user){
+  deleteChoice(false,user.role==='tutor'?'репетитора':'ученика',async()=>{try{await api((user.role==='tutor'?'tutors/':'students/')+user.id,'DELETE');await refresh();notice('Участник удалён; история сохранена')}catch(error){notice(error.message)}})
 }
 function studentProfile(student){
   const dialog=el('dialog',{class:'dialog details-dialog'})
@@ -307,8 +343,8 @@ function monthlyChart(lessons,month,now){
 function render(){
   dispose();root.replaceChildren()
   const admin=account.role==='admin'&&!offline&&!embed&&!shared
-  const sidebar=el('aside',{class:'sidebar'},brand(),el('div',{class:'workspace'},el('span',{class:'avatar'},account.name.slice(0,1).toUpperCase()),el('div',{},el('strong',{},account.name),el('small',{},roles[account.role]))),el('nav',{},button('▦  Календарь',()=>{view='calendar';render()},view==='calendar'?'active':'nav'),button('▤  Доска',()=>{view='board';render()},view==='board'?'active':'nav'),!shared&&!embed?button('◫  Статистика',()=>{view='stats';render()},view==='stats'?'active':'nav'):null,button('?  Помощь',()=>{view='help';render()},view==='help'?'active':'nav'),(admin||canAvailability())?button('♧  Участники',()=>{view='users';render()},view==='users'?'active':'nav'):null),el('div',{class:'sidebar-bottom'},themeButton(),el('span',{class:'muted'},offline?'● Офлайн':'● Подключено'),button(offline?'Закрыть офлайн':'Выйти',async()=>{dropCache();if(!offline)try{await api('logout','POST')}catch(error){notice(error.message);return}account=null;lessons=[];users=[];slots=[];freeSlots=[];offline=false;dispose();view='calendar';resetFilters();loginPage()},'nav')))
-  const toolbar=el('div',{class:'toolbar'},el('div',{class:'workspace-title'},el('h1',{},view==='users'?'Участники':view==='board'?'Доска занятий':view==='stats'?'Статистика':view==='help'?'Помощь':'Расписание'),clock()),el('div',{class:'actions'},!embed&&!shared?button(fullscreen?'↙ В рабочее пространство':'↗ На весь экран',()=>{location.href=fullscreen?'/':'/calendar'}):null,(fullscreen||shared||embed)?themeButton():null,admin&&view==='users'?button('+ Ученик',studentDialog,'primary'):null,admin&&view==='users'?button('Пригласить',inviteDialog):null,admin&&view==='users'?button('Закрепить ученика',assignmentDialog):null,canEdit()&&view!=='users'?button('+ Занятие',()=>lessonDialog(),'primary'):null))
+  const sidebar=el('aside',{class:'sidebar'},brand(),el('button',{type:'button',class:'workspace',onclick:profileDialog},avatarNode(account),el('div',{},el('strong',{},account.name),el('small',{},roles[account.role]))),el('nav',{},button('▦  Календарь',()=>{view='calendar';render()},view==='calendar'?'active':'nav'),button('▤  Доска',()=>{view='board';render()},view==='board'?'active':'nav'),!shared&&!embed?button('◫  Статистика',()=>{view='stats';render()},view==='stats'?'active':'nav'):null,button('?  Помощь',()=>{view='help';render()},view==='help'?'active':'nav'),(admin||account.role==='tutor')?button('♧  Участники',()=>{view='users';render()},view==='users'?'active':'nav'):null),el('div',{class:'sidebar-bottom'},themeButton(),el('span',{class:'muted'},offline?'● Офлайн':'● Подключено'),button(offline?'Закрыть офлайн':'Выйти',async()=>{dropCache();if(!offline)try{await api('logout','POST')}catch(error){notice(error.message);return}account=null;lessons=[];users=[];slots=[];freeSlots=[];offline=false;dispose();view='calendar';resetFilters();loginPage()},'nav')))
+  const toolbar=el('div',{class:'toolbar'},el('div',{class:'workspace-title'},el('h1',{},view==='users'?'Участники':view==='board'?'Доска занятий':view==='stats'?'Статистика':view==='help'?'Помощь':'Расписание'),clock()),el('div',{class:'actions'},!embed&&!shared?button(fullscreen?'↙ В рабочее пространство':'↗ На весь экран',()=>{location.href=fullscreen?'/':'/calendar'}):null,(fullscreen||shared||embed)?themeButton():null,fullscreen?button('Профиль',profileDialog):null,admin&&view==='users'?button('+ Ученик',studentDialog,'primary'):null,admin&&view==='users'?button('Пригласить',inviteDialog):null,admin&&view==='users'?button('Закрепить ученика',assignmentDialog):null,canEdit()&&view!=='users'?button('+ Занятие',()=>lessonDialog(),'primary'):null))
   const main=el('main',{class:'workspace-main'},toolbar,el('div',{id:'notice',role:'status',class:'notice'},offline?'Офлайн-копия. Изменения недоступны.':'')) 
   if(view==='help'&&!embed&&!offline&&!shared){const toggle=el('input',{type:'checkbox'});toggle.checked=optedIn();toggle.addEventListener('change',()=>{if(toggle.checked){try{localStorage.setItem(CACHE+'-enabled','1');snapshot()}catch{notice('Хранилище недоступно')}}else dropCache()});main.append(el('label',{class:'offline-option'},toggle,'Сохранять расписание на этом устройстве для офлайн-доступа'))}
   if(!embed&&view==='stats'&&!admin)main.append(el('section',{class:'metrics'},...Object.entries(statuses).map(([status,label])=>el('button',{type:'button',class:'metric status-'+status+(selectedStatus===status?' selected':''),'aria-pressed':String(selectedStatus===status),onclick:()=>{selectedStatus=selectedStatus===status?'':status;render()}},statusBadge(status),el('strong',{},visible(false).filter(l=>statusOf(l)===status).length),el('span',{class:'sr-only'},label)))))
@@ -321,32 +357,31 @@ function render(){
     const type=select('type_filter',[['','Все типы'],...Object.entries(lessonTypes)],selectedType);type.addEventListener('change',()=>{selectedType=type.value;render()});filters.append(field('Тип',type))
     const payment=select('payment_filter',[['','Вся оплата'],...Object.entries(paymentStatuses)],selectedPayment);payment.addEventListener('change',()=>{selectedPayment=payment.value;render()});if(!shared)filters.append(field('Оплата',payment))
     if(selectedTutor||selectedStudent||selectedStatus||selectedPayment||selectedType)filters.append(button('Сбросить',()=>{selectedTutor='';selectedStudent='';selectedStatus='';selectedPayment='';selectedType='';render()},'secondary'))
-    const controlsBar=el('div',{class:'calendar-tools'},button(filtersOpen?'Скрыть фильтры':'Фильтры',()=>{filtersOpen=!filtersOpen;render()},'secondary'),!shared&&!embed&&(admin||canAvailability())?button(availabilityOpen?'Скрыть доступность':'Доступность'+(canAvailability()&&!slots.some(s=>Date.parse(s.end)>Date.now())?' · !':''),()=>{availabilityOpen=!availabilityOpen;availabilityMode=false;render()},availabilityOpen?'primary':'secondary'):null)
-    if(canAvailability()&&!slots.some(s=>Date.parse(s.end)>Date.now())&&!availabilityOpen)controlsBar.append(el('span',{class:'availability-alert',role:'status'},'Нет будущих интервалов'))
-    if(view==='calendar'){const zoom=el('input',{type:'range',min:'600',max:'2200',step:'100',value:String(gridHeight),'aria-label':'Масштаб календаря'});zoom.addEventListener('change',()=>{gridHeight=Number(zoom.value);localStorage.setItem('calendar-ops-grid-height',String(gridHeight));render()});controlsBar.append(el('label',{class:'zoom-control'},el('span',{},'Масштаб'),zoom,el('span',{},Math.round(gridHeight/10)+'%')))}
+    const controlsBar=el('div',{class:'calendar-tools'},button(filtersOpen?'Скрыть фильтры':'Фильтры',()=>{filtersOpen=!filtersOpen;render()},'secondary'),!shared&&!embed&&canAvailability()?button(availabilityMode?'Закончить выбор':'Указать свободное время',()=>{availabilityMode=!availabilityMode;availabilityOpen=availabilityMode;view='calendar';render()},availabilityMode?'primary':'secondary'):null,admin&&selectedTutor?button(availabilityOpen?'Скрыть свободное время':'Свободное время',()=>{availabilityOpen=!availabilityOpen;render()},'secondary'):null)
+    if(view==='calendar')controlsBar.append(button('Сегодня',()=>{controls?.setDate(Temporal.Now.plainDateISO());selectedDate=Temporal.Now.plainDateISO()}))
     host.append(controlsBar);if(filtersOpen||view==='board')host.append(filters);else if(admin){const quick=select('quick_tutor',[['','Все репетиторы'],...tutorOptions()],selectedTutor);quick.setAttribute('aria-label','Репетитор');quick.addEventListener('change',()=>{selectedTutor=quick.value;render()});controlsBar.prepend(quick)}
     if(!shared&&(filtersOpen||view==='board'))host.append(el('div',{class:'calendar-legend'},...Object.keys(statuses).map(statusBadge),el('span',{class:'type-badge type-trial'},'Пробное'),el('span',{class:'payment-badge payment-paid'},'✓ Оплачено'),el('span',{class:'payment-badge payment-unpaid'},'○ Не оплачено')))
   }
-  if(availabilityOpen&&['calendar','board'].includes(view)&&!embed&&!offline&&(account.role==='admin'||account.role==='tutor')){
+  if(availabilityOpen&&['calendar','board'].includes(view)&&!embed&&!offline&&!shared){
     if(showAvailability())availabilityPanel(host)
     else host.append(el('p',{class:'availability-hint'},'Выберите репетитора, чтобы увидеть его свободное время.'))
   }
   main.append(host)
   root.append(el('div',{class:(embed||fullscreen||shared?'layout embedded':'layout')+(view==='calendar'?' calendar-layout':'')},(embed||fullscreen||shared)?null:sidebar,main))
-  if(view==='users'&&!admin&&!canAvailability()){view='calendar';render();return}
-  if(view==='users'){host.append(el('div',{class:'people'},users.map(u=>el('article',{},el('span',{class:'avatar'},u.name[0]),el('div',{},el('strong',{},u.name),el('small',{},u.guest?'Без аккаунта':u.role==='student'?'Аккаунт активирован':u.username||roles[u.role]),u.role==='student'?el('small',{},subjectLabel(u.subject)+' · '+(u.tutors?.map(t=>t.name).join(', ')||'Не закреплён')):null),el('span',{class:'pill'},roles[u.role]),admin&&u.role==='student'?button('Доступ',()=>accessDialog(u)):null,u.role==='student'?button('Карточка',()=>studentProfile(u)):null,admin&&u.role==='tutor'?button('Языки',()=>editTutor(u)):null))));return}
+  if(view==='users'&&!admin&&account.role!=='tutor'){view='calendar';render();return}
+  if(view==='users'){host.append(el('div',{class:'people-tools'},button('Карточки',()=>{peopleView='cards';localStorage.setItem('calendar-ops-people',peopleView);render()},peopleView==='cards'?'primary':'secondary'),button('Список',()=>{peopleView='list';localStorage.setItem('calendar-ops-people',peopleView);render()},peopleView==='list'?'primary':'secondary')),el('div',{class:'people '+(peopleView==='cards'?'people-cards':'people-list')},users.map(u=>el('article',{},avatarNode(u),el('div',{},el('strong',{},u.name),el('small',{},u.guest?'Без аккаунта':u.role==='student'?'Аккаунт активирован':u.username||roles[u.role]),u.role==='student'?el('small',{},subjectLabel(u.subject)+' · '+(u.tutors?.map(t=>t.name).join(', ')||'Не закреплён')):null),el('span',{class:'pill'},roles[u.role]),admin&&u.role==='student'?button('Доступ',()=>accessDialog(u)):null,u.role==='student'?button('Карточка',()=>studentProfile(u)):null,admin&&u.role==='tutor'?button('Языки',()=>editTutor(u)):null,admin&&u.role==='tutor'?button('Расписание',()=>{selectedTutor=u.id;view='calendar';availabilityOpen=true;render()}):null,admin&&u.role!=='admin'?button('Удалить',()=>archiveParticipant(u)):null))));return}
   if(view==='help'){helpPanel(host);return}
   if(view==='stats'&&admin){adminStats(host);return}
   if(view==='stats'){host.append(el('div',{class:'metrics'},el('article',{},el('span',{class:'muted'},'Прошло по расписанию'),el('strong',{},lessons.filter(occurred).length)),el('article',{},el('span',{class:'muted'},'Предстоит'),el('strong',{},lessons.filter(l=>activeLesson(l)&&!occurred(l)).length)),...Object.entries(paymentStatuses).map(([key,label])=>el('article',{},el('span',{class:'muted'},label),el('strong',{},lessons.filter(l=>activeLesson(l)&&paymentOf(l)===key).length))),el('article',{},el('span',{class:'muted'},'Пробные'),el('strong',{},lessons.filter(l=>activeLesson(l)&&typeOf(l)==='trial').length))));return}
   if(view==='board'){board(host);return}
-  const mount=el('div',{class:'calendar-host'+(canEdit()?' editable-grid':'')});host.append(mount)
+  const mount=el('div',{class:'calendar-host'+(canGrid()?' editable-grid':'')});host.append(mount)
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'
   controls=createCalendarControlsPlugin()
   const calendars=Object.fromEntries(Object.entries(statusColors).map(([key,[main,container,onContainer]])=>[key,{colorName:key,lightColors:{main,container,onContainer},darkColors:{main,container:'#263142',onContainer:'#f0f3f8'}}]))
-  calendar=createCalendar({locale:'ru-RU',timezone:zone,firstDayOfWeek:1,views:[createViewDay(),createViewWeek(),createViewMonthGrid(),createViewList()],defaultView:calendarView||(matchMedia('(max-width: 700px)').matches?'day':'week'),...(selectedDate?{selectedDate}:{}),plugins:[controls,createCurrentTimePlugin()],calendars,isDark:theme==='dark',weekOptions:{gridStep:15,gridHeight},
-    backgroundEvents:showAvailability()?freeSlots.filter(s=>account.role==='tutor'||s.tutor_id===selectedTutor).map(s=>({start:Temporal.Instant.from(s.start).toZonedDateTimeISO(zone),end:Temporal.Instant.from(s.end).toZonedDateTimeISO(zone),style:{backgroundColor:theme==='dark'?'#153b2a':'#dcfce7',border:'1px dashed '+(theme==='dark'?'#32794f':'#86efac'),pointerEvents:'none'},title:'Свободное время'})):[],
-    events:visible().map(l=>({id:l.id,title:[statuses[statusOf(l)],lessonTypes[typeOf(l)],shared?'':paymentStatuses[paymentOf(l)],l.title,subjectLabel(l.subject)].filter(Boolean).join(' · ')+' · '+(account.role==='student'?l.tutor_name:l.student_name),calendarId:statusOf(l),_options:{additionalClasses:['lesson-event','status-'+statusOf(l),'type-'+typeOf(l),'payment-'+paymentOf(l)]},start:Temporal.Instant.from(l.start).toZonedDateTimeISO(zone),end:Temporal.Instant.from(l.end).toZonedDateTimeISO(zone),description:[statuses[statusOf(l)],lessonTypes[typeOf(l)],shared?'':paymentStatuses[paymentOf(l)],l.tutor_name,l.student_name,subjectLabel(l.subject),timeRange(l.start,l.end)].filter(Boolean).join(' · ')})),
-    callbacks:{onEventClick(event){if(Date.now()<suppressClickUntil)return;const lesson=lessons.find(l=>l.id===event.id);if(lesson)lessonDialog(lesson)},onClickDate(date){if(canEdit()){const at=Number(date.toPlainDateTime({hour:9}).toZonedDateTime(zone).epochMilliseconds);availabilityMode?slotDialog(null,at):lessonDialog(null,at)}},onClickDateTime(dateTime){if(Date.now()<suppressClickUntil)return;const at=Number(dateTime.round({smallestUnit:'minute',roundingIncrement:15,roundingMode:'floor'}).epochMilliseconds);if(availabilityMode&&canAvailability())slotDialog(null,at);else if(canEdit()){const free=showAvailability()?freeSlots.find(s=>(account.role==='tutor'||s.tutor_id===selectedTutor)&&Date.parse(s.start)<=at&&Date.parse(s.end)>at):null;lessonDialog(null,at,free?.end)}}}})
+  calendar=createCalendar({locale:'ru-RU',timezone:zone,firstDayOfWeek:1,views:[createViewDay(),createViewWeek(),createViewMonthGrid(),createViewList()],defaultView:calendarView||(matchMedia('(max-width: 700px)').matches?'day':'week'),...(selectedDate?{selectedDate}:{}),plugins:[controls,createCurrentTimePlugin()],calendars,isDark:theme==='dark',weekOptions:{gridStep:60,gridHeight},
+    backgroundEvents:showAvailability()?freeSlots.filter(s=>s.tutor_id===(canAvailability()?account.id:selectedTutor)).map(s=>({start:Temporal.Instant.from(s.start).toZonedDateTimeISO(zone),end:Temporal.Instant.from(s.end).toZonedDateTimeISO(zone),style:{backgroundColor:theme==='dark'?'#153b2a':'#dcfce7',border:'1px dashed '+(theme==='dark'?'#32794f':'#86efac'),pointerEvents:'none'},title:'Свободное время'})):[],
+    events:visible().map(l=>({id:l.id,title:(account.role==='student'?l.tutor_name:l.student_name)+' · '+subjectLabel(l.subject)+(l.series_id?' ↻':''),calendarId:statusOf(l),_options:{additionalClasses:['lesson-event','status-'+statusOf(l),'type-'+typeOf(l),'payment-'+paymentOf(l),'subject-'+l.subject]},start:Temporal.Instant.from(l.start).toZonedDateTimeISO(zone),end:Temporal.Instant.from(l.end).toZonedDateTimeISO(zone),description:[statuses[statusOf(l)],lessonTypes[typeOf(l)],shared?'':paymentStatuses[paymentOf(l)],l.tutor_name,l.student_name,subjectLabel(l.subject),timeRange(l.start,l.end)].filter(Boolean).join(' · ')})),
+    callbacks:{onEventClick(event){if(Date.now()<suppressClickUntil)return;const lesson=lessons.find(l=>l.id===event.id);if(lesson)lessonDialog(lesson)},onClickDate(date){if(canGrid()){const at=Number(date.toPlainDateTime({hour:9}).toZonedDateTime(zone).epochMilliseconds);availabilityMode?slotDialog(null,at):lessonDialog(null,at)}},onClickDateTime(dateTime){if(Date.now()<suppressClickUntil)return;const at=Number(dateTime.round({smallestUnit:'minute',roundingIncrement:15,roundingMode:'floor'}).epochMilliseconds);if(availabilityMode&&canAvailability())slotDialog(null,at);else if(canEdit())lessonDialog(null,at)}}})
   calendar.render(mount)
   installGridInteractions(mount,zone)
 }
@@ -385,7 +420,7 @@ function installGridInteractions(mount,zone){
     return boundary<d.end?{day:d.day,start:boundary,end:d.end}:null
   }
   mount.addEventListener('pointerdown',e=>{
-    if(!canEdit()||saving||e.button!==0||e.pointerType==='touch'||drag)return
+    if(!canGrid()||saving||e.button!==0||e.pointerType==='touch'||drag)return
     const day=e.target.closest('[data-time-grid-date]');if(!day)return
     const event=e.target.closest('.sx__event')
     if(event){
@@ -401,7 +436,7 @@ function installGridInteractions(mount,zone){
     try{(event||day).setPointerCapture(e.pointerId)}catch{}
   })
   mount.addEventListener('pointermove',e=>{
-    if(!canEdit()||availabilityMode&&!drag)return
+    if(!canGrid()||availabilityMode&&!drag)return
     if(!drag){
       const event=e.target.closest('.sx__time-grid-event')
       if(event){const r=event.getBoundingClientRect(),edge=Math.min(7,r.height/4);event.style.cursor=e.clientY<=r.top+edge||e.clientY>=r.bottom-edge?'ns-resize':'grab'}
@@ -428,7 +463,7 @@ function installGridInteractions(mount,zone){
   })
   mount.addEventListener('pointercancel',cleanup)
   mount.addEventListener('lostpointercapture',cleanup)
-  mount.addEventListener('contextmenu',e=>{if(!canEdit()||saving||e.target.closest('.sx__event'))return;const day=e.target.closest('[data-time-grid-date]');if(day){e.preventDefault();create(at(day,floorMinute(day,e.clientY)))}})
+  mount.addEventListener('contextmenu',e=>{if(!canGrid()||saving||e.target.closest('.sx__event'))return;const day=e.target.closest('[data-time-grid-date]');if(day){e.preventDefault();create(at(day,floorMinute(day,e.clientY)))}})
   mount.addEventListener('pointerover',e=>{const event=e.target.closest('[data-event-id]');if(!event)return;const l=lessons.find(x=>x.id===event.dataset.eventId);if(l)event.title=[l.title,l.student_name,l.tutor_name,statuses[statusOf(l)],lessonTypes[typeOf(l)],shared?'':paymentStatuses[paymentOf(l)],subjectLabel(l.subject),timeRange(l.start,l.end)].filter(Boolean).join(' · ')})
 }
 async function refresh(){
@@ -437,8 +472,8 @@ async function refresh(){
     const me=await api('me');if(account&&account.id!==me.user.id){dropCache();dispose();view='calendar';resetFilters()};account=me.user
     lessons=(await api('lessons')).lessons
     users=!embed?(account.role==='admin'?(await api('users')).users:account.role==='tutor'?(await api('students')).students:[]):[]
-    const availability=!embed&&account.role!=='student'?await api('availability'):{slots:[],free:[]};slots=availability.slots;freeSlots=availability.free
-    offline=false;snapshot();render();maybePromptAvailability()
+    const availability=!embed?await api('availability'):{slots:[],free:[]};slots=availability.slots;freeSlots=availability.free
+    offline=false;snapshot();render()
   }catch(error){
     if(error.status===401){dropCache();account=null;lessons=[];users=[];slots=[];freeSlots=[];dispose();resetFilters();view='calendar';loginPage();return}
     if(!error.status&&!embed&&!shared){try{const saved=optedIn()&&JSON.parse(localStorage.getItem(CACHE));if(saved?.account){account=saved.account;lessons=saved.lessons;users=[];offline=true;view='board';render();notice('Офлайн-копия от '+fmt.format(new Date(saved.saved))+' · Только чтение');return}}catch{}}
@@ -449,6 +484,7 @@ async function refresh(){
 window.addEventListener('online',()=>refresh())
 window.addEventListener('offline',()=>{if(account&&!shared){offline=true;view='board';render()}})
 if('serviceWorker'in navigator&&!embed&&!shared)navigator.serviceWorker.register('/sw.js').catch(()=>{})
-window.addEventListener('keydown',e=>{if(!account||document.querySelector('dialog[open]')||e.ctrlKey||e.metaKey||e.altKey||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;if(e.key.toLowerCase()==='n'&&canEdit()){e.preventDefault();lessonDialog()}if(e.key.toLowerCase()==='a'&&canAvailability()){e.preventDefault();availabilityOpen=!availabilityOpen;render()}})
+window.addEventListener('keydown',e=>{if(!account||document.querySelector('dialog[open]')||e.ctrlKey||e.metaKey||e.altKey||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;if(e.key.toLowerCase()==='n'&&canEdit()){e.preventDefault();lessonDialog()}if(e.key.toLowerCase()==='a'&&canAvailability()){e.preventDefault();availabilityMode=!availabilityMode;availabilityOpen=availabilityMode;view='calendar';render()}})
 if(new URLSearchParams(location.hash.slice(1)).has('invite'))authMode='register'
+root.append(el('div',{class:'loading-shell','aria-label':'Загрузка календаря'},el('div',{}),el('div',{}),el('div',{})))
 api('config').then(c=>{minPassword=c.minPassword}).catch(()=>{}).finally(refresh)

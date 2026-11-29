@@ -1,4 +1,4 @@
-const CACHE='calendar-ops-shell-v9'
+const CACHE='calendar-ops-shell-v10'
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const cache=await caches.open(CACHE)
   const response=await fetch('/',{cache:'reload'})
