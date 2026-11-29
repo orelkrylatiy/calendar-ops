@@ -209,7 +209,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   const selectLessons='SELECT l.*, t.name AS tutor_name, s.name AS student_name, l.lesson_subject AS subject FROM lessons l JOIN users t ON t.id=l.tutor_id JOIN users s ON s.id=l.student_id'
   const reminderChoices=[5,10,15,30,60,1440]
   const validTimezone=value=>{if(typeof value!=='string'||!value||value.length>100)fail(400,'Некорректный часовой пояс');try{new Intl.DateTimeFormat('ru-RU',{timeZone:value});return value}catch{fail(400,'Некорректный часовой пояс')}}
-  const reminderSignature=lesson=>hash([lesson.id,lesson.start,lesson.end,lesson.tutor_id,lesson.student_id,lesson.status,lesson.reminder_minutes??''].join('|'))
+  const reminderSignature=lesson=>hash([lesson.id,lesson.title,lesson.lesson_subject,lesson.lesson_type,lesson.start,lesson.end,lesson.tutor_id,lesson.student_id,lesson.status,lesson.reminder_minutes??''].join('|'))
   const telegramDate=(value,zone)=>new Intl.DateTimeFormat('ru-RU',{weekday:'short',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit',timeZone:zone}).format(new Date(value))
   const fullLesson=lesson=>({...lesson,tutor_name:get('SELECT name FROM users WHERE id=?',lesson.tutor_id)?.name||'Репетитор',student_name:get('SELECT name FROM users WHERE id=?',lesson.student_id)?.name||'Ученик'})
   function enqueueTelegram({userId,lessonId=null,signature=null,kind,message,scheduledAt=Date.now(),dedupeKey}){
@@ -278,9 +278,9 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     if(!Number.isSafeInteger(updateId)||updateId<0)return null
     const message=update.message,chatId=String(message?.chat?.id??'')
     return tx(()=>{
+      run('DELETE FROM telegram_updates WHERE received_at<?',new Date(Date.now()-7*86400000).toISOString())
       const inserted=run('INSERT OR IGNORE INTO telegram_updates(update_id,received_at) VALUES(?,?)',updateId,new Date().toISOString())
       if(!inserted.changes)return null
-      run('DELETE FROM telegram_updates WHERE received_at<?',new Date(Date.now()-7*86400000).toISOString())
       if(!message||!chatId||! /^-?\d{1,20}$/.test(chatId)||!Number.isSafeInteger(Number(chatId))||message.from?.is_bot)return null
       if(message.chat.type!=='private')return {chatId,text:'Для подключения откройте личный чат с ботом и повторите команду.'}
       const command=String(message.text||'').trim(),start=command.match(/^\/start(?:@[A-Za-z0-9_]+)?(?:\s+([A-Za-z0-9_-]{20,64}))?$/i)
@@ -336,13 +336,19 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       for(const job of jobs){
         const link=get('SELECT chat_id FROM telegram_links WHERE user_id=?',job.user_id)
         if(!link||link.chat_id!==job.chat_id){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",job.id);continue}
+        let reminderLesson=null
         if(job.kind==='reminder'){
           const lesson=get('SELECT * FROM lessons WHERE id=?',job.lesson_id)
           if(!lesson||lesson.status==='cancelled'||lesson.status==='no_show'||reminderSignature(lesson)!==job.lesson_signature){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",job.id);continue}
+          reminderLesson=lesson
         }
         try{
-          const remaining=job.kind==='reminder'?Math.max(0,Math.ceil((Date.parse(get('SELECT start FROM lessons WHERE id=?',job.lesson_id)?.start||'')-Date.now())/60000)):null
-          const message=remaining===null?job.message:job.message.replace(/Начало через \d+ мин\./,'Начало через '+remaining+' мин.')
+          let message=job.message
+          if(reminderLesson){
+            message=telegramLessonMessage(fullLesson(reminderLesson),job.user_id,'reminder',job.timezone||'UTC')
+            const remaining=Math.max(0,Math.ceil((Date.parse(reminderLesson.start)-Date.now())/60000))
+            message=message.replace(/Начало через \d+ мин\./,'Начало через '+remaining+' мин.')
+          }
           await telegramCall('sendMessage',{chat_id:Number(job.chat_id),text:message,disable_web_page_preview:true})
           run("UPDATE telegram_outbox SET status='sent',sent_at=?,lease_until=NULL,last_error=NULL WHERE id=? AND status='sending'",new Date().toISOString(),job.id);sent++
         }catch(error){
