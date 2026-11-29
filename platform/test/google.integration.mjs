@@ -6,7 +6,7 @@ test('Google OAuth connects and selected calendars import and export events', as
   const calls = []
   const remoteUpdated = new Date(Date.now() - 60000).toISOString()
   const fetchImpl = async (url, options = {}) => {
-    calls.push({ url: String(url), method: options.method || 'GET', headers: options.headers || {} })
+    calls.push({ url: String(url), method: options.method || 'GET', headers: options.headers || {}, body: options.body || null })
     if (String(url).startsWith('https://oauth2.googleapis.com/token')) {
       return new Response(JSON.stringify({ access_token: 'access-test', refresh_token: 'refresh-test', expires_in: 3600, token_type: 'Bearer' }), { status: 200 })
     }
@@ -22,7 +22,8 @@ test('Google OAuth connects and selected calendars import and export events', as
       }] }), { status: 200 })
     }
     if (String(url).includes('/events') && options.method === 'POST') {
-      return new Response(JSON.stringify({ id: 'created-in-google', etag: '"new-etag"', updated: new Date().toISOString() }), { status: 200 })
+      const body = JSON.parse(options.body)
+      return new Response(JSON.stringify({ id: body.id, etag: '"new-etag"', updated: new Date().toISOString() }), { status: 200 })
     }
     if (String(url).includes('/events/') && options.method === 'PATCH') {
       return new Response(JSON.stringify({ id: 'remote-event-1', etag: '"updated-etag"', updated: new Date().toISOString() }), { status: 200 })
@@ -88,5 +89,7 @@ test('Google OAuth connects and selected calendars import and export events', as
   assert.equal(localEvent.response.status, 201)
   const secondSync = await request('/api/v1/google/sync', 'POST', {}, cookie)
   assert.equal(secondSync.data.results[0].pushed, 1)
-  assert.ok(calls.some(call => call.method === 'POST' && call.url.includes('/events')))
+  const insertCall = calls.find(call => call.method === 'POST' && call.url.includes('/events'))
+  assert.ok(insertCall)
+  assert.match(JSON.parse(insertCall.body).id, /^[0-9a-f]{64}$/)
 })
