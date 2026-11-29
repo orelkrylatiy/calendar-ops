@@ -208,10 +208,11 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(account.role==='tutor'&&(tutor!==account.id||!get('SELECT 1 FROM tutor_students WHERE tutor_id=? AND student_id=?',account.id,student))) fail(403,'Ученик не закреплён за вами')
       const studentSubject=get('SELECT subject FROM users WHERE id=?',student)?.subject
       const changedStudent=!!previous&&student!==previous.student_id
+      if(changedStudent&&(previous.payment_status==='paid'||previous.receipt_received===1||data.payment_status==='paid'||data.receipt_received===1))fail(409,'Сначала сбросьте оплату и отметку чека у прежнего ученика')
       const derive=account.role==='tutor'&&(!previous||changedStudent)&&studentSubject&&studentSubject!=='unspecified'
       if(account.role==='tutor'&&previous&&!changedStudent&&studentSubject&&studentSubject!=='unspecified'&&data.subject!==undefined&&data.subject!==previous.lesson_subject)fail(400,'Предмет занятия уже зафиксирован')
       if(derive&&data.subject!==undefined&&data.subject!==studentSubject)fail(400,'Предмет определяется карточкой ученика')
-      const lessonSubject=derive?studentSubject:(data.subject??(!changedStudent?previous?.lesson_subject:undefined)??(studentSubject==='unspecified'?undefined:studentSubject))
+      const lessonSubject=derive?studentSubject:(data.subject??(changedStudent&&studentSubject&&studentSubject!=='unspecified'?studentSubject:previous?.lesson_subject)??(studentSubject==='unspecified'?undefined:studentSubject))
       if(!previous||changedStudent||data.subject!==undefined||tutor!==previous.tutor_id){
         if(!languages.includes(lessonSubject)||!JSON.parse(get("SELECT languages FROM users WHERE id=? AND role='tutor' AND archived=0",tutor)?.languages||'[]').includes(lessonSubject))fail(400,'Этот язык не назначен репетитору')
       }
