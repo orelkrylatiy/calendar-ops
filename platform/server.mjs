@@ -250,6 +250,9 @@ export function createApp({
     if (!previous) fail(404, 'Событие не найдено')
     if (!Number.isSafeInteger(baseRevision) || baseRevision !== previous.revision) fail(409, 'Событие изменилось на сервере. Обновите календарь')
     const data = validateEvent(input, userId, previous)
+    if (previous.google_event_id && data.calendar_id !== previous.calendar_id) {
+      fail(409, 'Это событие связано с Google Calendar. Переместите его в Google Calendar и выполните синхронизацию')
+    }
     const stamp = now()
     run("UPDATE events SET calendar_id=?,title=?,description=?,location=?,start=?,end=?,all_day=?,color=?,timezone=?,revision=revision+1,source='local',updated_at=? WHERE id=? AND user_id=?",
       data.calendar_id, data.title, data.description, data.location, data.start, data.end, data.all_day, data.color, data.timezone, stamp, id, userId)
@@ -672,7 +675,14 @@ export function createApp({
         const remoteCalendar = availableGoogleCalendars.get(external)
         if (!remoteCalendar || !['owner', 'writer'].includes(remoteCalendar.accessRole)) fail(403, 'Для двусторонней синхронизации нужны права редактора календаря Google')
         const summary = clean(remoteCalendar.summary || item.summary || external, 200)
-        const local = item.local_calendar_id ? ownedCalendar(account.id, item.local_calendar_id) : null
+        const existing = get('SELECT id,local_calendar_id FROM google_calendar_links WHERE user_id=? AND google_calendar_id=?', account.id, external)
+        const requestedLocal = item.local_calendar_id ? ownedCalendar(account.id, item.local_calendar_id) : null
+        const previousLocal = existing ? get('SELECT * FROM calendars WHERE id=? AND user_id=? AND archived=0', existing.local_calendar_id, account.id) : null
+        const local = requestedLocal || previousLocal
+        if (existing && local && local.id !== existing.local_calendar_id) {
+          const linkedEvents = get('SELECT count(*) AS count FROM events WHERE user_id=? AND calendar_id=? AND google_event_id IS NOT NULL', account.id, existing.local_calendar_id)?.count || 0
+          if (linkedEvents) fail(409, 'В этом календаре уже есть синхронизированные события. Сначала переместите их в Google Calendar')
+        }
         return { external, remoteCalendar, summary, local, timezone: remoteCalendar.timeZone || item.timezone || 'UTC' }
       })
       const saved = []
