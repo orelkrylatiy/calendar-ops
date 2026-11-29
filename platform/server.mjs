@@ -86,7 +86,11 @@ export function subtractBusy(slots,busy){
   }
   return free
 }
-export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/calendar.sqlite'), adminUser=process.env.CALENDAR_ADMIN_USER, adminPassword=process.env.CALENDAR_ADMIN_PASSWORD, secure=process.env.CALENDAR_SECURE_COOKIE==='1', origin=process.env.CALENDAR_ORIGIN, staticDir=resolve(here,'dist')}={}) {
+export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/calendar.sqlite'), adminUser=process.env.CALENDAR_ADMIN_USER, adminPassword=process.env.CALENDAR_ADMIN_PASSWORD, secure=process.env.CALENDAR_SECURE_COOKIE==='1', origin=process.env.CALENDAR_ORIGIN, staticDir=resolve(here,'dist'), telegramBotToken=process.env.TELEGRAM_BOT_TOKEN||'', telegramBotUsername=process.env.TELEGRAM_BOT_USERNAME||'', telegramWebhookSecret=process.env.TELEGRAM_WEBHOOK_SECRET||'', telegramWebhookUrl=process.env.TELEGRAM_WEBHOOK_URL||'', telegramFetch=globalThis.fetch, telegramWorkerEnabled=true, telegramAutoWebhook=true, telegramPollIntervalMs=5000}={}) {
+  const botUsername=String(telegramBotUsername).replace(/^@/,'')
+  const publicOrigin=String(origin||'').replace(/\/$/,'')
+  const webhookUrl=telegramWebhookUrl|| (publicOrigin?publicOrigin+'/api/telegram/webhook':'')
+  const telegramConfigured=!!(telegramBotToken&&/^[A-Za-z0-9_]{5,32}$/.test(botUsername)&&/bot$/i.test(botUsername)&&/^[A-Za-z0-9_-]{32,256}$/.test(telegramWebhookSecret)&&webhookUrl.startsWith('https://')&&typeof telegramFetch==='function')
   if(dbPath !== ':memory:') mkdirSync(dirname(resolve(dbPath)),{recursive:true,mode:0o700})
   const db = new DatabaseSync(dbPath)
   db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
@@ -154,6 +158,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       db.exec("UPDATE lessons SET lesson_subject=COALESCE((SELECT subject FROM users WHERE id=lessons.student_id),'unspecified')")
     }
     if(!columns.has('receipt_received')) db.exec('ALTER TABLE lessons ADD COLUMN receipt_received INTEGER NOT NULL DEFAULT 0 CHECK(receipt_received IN (0,1))')
+    if(!columns.has('reminder_minutes')) db.exec('ALTER TABLE lessons ADD COLUMN reminder_minutes INTEGER CHECK(reminder_minutes IS NULL OR reminder_minutes IN (5,10,15,30,60,1440))')
   })
   db.exec(`CREATE TRIGGER IF NOT EXISTS lesson_amount_insert BEFORE INSERT ON lessons WHEN (NEW.price_cents IS NOT NULL AND (typeof(NEW.price_cents)!='integer' OR NEW.price_cents NOT BETWEEN 0 AND 100000000)) OR (NEW.payout_cents IS NOT NULL AND (typeof(NEW.payout_cents)!='integer' OR NEW.payout_cents NOT BETWEEN 0 AND 100000000)) BEGIN SELECT RAISE(ABORT,'invalid lesson amount'); END;
     CREATE TRIGGER IF NOT EXISTS lesson_amount_update BEFORE UPDATE OF price_cents,payout_cents ON lessons WHEN (NEW.price_cents IS NOT NULL AND (typeof(NEW.price_cents)!='integer' OR NEW.price_cents NOT BETWEEN 0 AND 100000000)) OR (NEW.payout_cents IS NOT NULL AND (typeof(NEW.payout_cents)!='integer' OR NEW.payout_cents NOT BETWEEN 0 AND 100000000)) BEGIN SELECT RAISE(ABORT,'invalid lesson amount'); END;`)
@@ -162,7 +167,15 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   tx(()=>{const cols=new Set(all('PRAGMA table_info(availability)').map(c=>c.name));if(!cols.has('series_id'))db.exec('ALTER TABLE availability ADD COLUMN series_id TEXT');if(!cols.has('kind'))db.exec("ALTER TABLE availability ADD COLUMN kind TEXT NOT NULL DEFAULT 'open' CHECK(kind IN ('open','blocked'))")})
   db.exec('CREATE INDEX IF NOT EXISTS lesson_series ON lessons(series_id,start); CREATE INDEX IF NOT EXISTS availability_series ON availability(series_id,start)')
   db.exec(`CREATE TABLE IF NOT EXISTS tutor_students(tutor_id TEXT NOT NULL REFERENCES users(id), student_id TEXT NOT NULL REFERENCES users(id), PRIMARY KEY(tutor_id,student_id));
-    INSERT OR IGNORE INTO tutor_students SELECT DISTINCT tutor_id,student_id FROM lessons;`)
+    INSERT OR IGNORE INTO tutor_students SELECT DISTINCT tutor_id,student_id FROM lessons;
+    CREATE TABLE IF NOT EXISTS telegram_links(user_id TEXT PRIMARY KEY REFERENCES users(id),chat_id TEXT NOT NULL UNIQUE,username TEXT NOT NULL DEFAULT '',timezone TEXT NOT NULL DEFAULT 'UTC',connected_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS telegram_link_tokens(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL,used INTEGER NOT NULL DEFAULT 0 CHECK(used IN (0,1)),timezone TEXT NOT NULL DEFAULT 'UTC');
+    CREATE INDEX IF NOT EXISTS telegram_link_user ON telegram_link_tokens(user_id,expires);
+    CREATE TABLE IF NOT EXISTS telegram_outbox(id TEXT PRIMARY KEY,dedupe_key TEXT NOT NULL UNIQUE,user_id TEXT NOT NULL REFERENCES users(id),lesson_id TEXT REFERENCES lessons(id),lesson_signature TEXT,kind TEXT NOT NULL CHECK(kind IN ('created','updated','cancelled','reminder')),message TEXT NOT NULL,scheduled_at TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','sending','sent','failed','cancelled')),attempts INTEGER NOT NULL DEFAULT 0,next_attempt TEXT NOT NULL,lease_until TEXT,sent_at TEXT,last_error TEXT,created_at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS telegram_outbox_due ON telegram_outbox(status,next_attempt,scheduled_at);
+    CREATE INDEX IF NOT EXISTS telegram_outbox_user ON telegram_outbox(user_id,status);
+    CREATE TABLE IF NOT EXISTS telegram_updates(update_id INTEGER PRIMARY KEY,received_at TEXT NOT NULL);`)
+  tx(()=>{if(!all('PRAGMA table_info(telegram_link_tokens)').some(c=>c.name==='timezone'))db.exec("ALTER TABLE telegram_link_tokens ADD COLUMN timezone TEXT NOT NULL DEFAULT 'UTC'")})
   if (!get("SELECT id FROM users WHERE role='admin' LIMIT 1")) {
     if (!adminUser || !adminPassword) {db.close();throw new Error('Set CALENDAR_ADMIN_USER and CALENDAR_ADMIN_PASSWORD (6+ characters) for first start')}
     run('INSERT INTO users(id,username,name,role,password) VALUES(?,?,?,?,?)',randomUUID(),username(adminUser),'Администратор','admin',passwordHash(password(adminPassword,minPassword)))
@@ -194,7 +207,171 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   }
   const dummyHash=passwordHash(token())
   const selectLessons='SELECT l.*, t.name AS tutor_name, s.name AS student_name, l.lesson_subject AS subject FROM lessons l JOIN users t ON t.id=l.tutor_id JOIN users s ON s.id=l.student_id'
-  function saveLesson(account,data,id,seriesId=null) {
+  const reminderChoices=[5,10,15,30,60,1440]
+  const validTimezone=value=>{if(typeof value!=='string'||!value||value.length>100)fail(400,'Некорректный часовой пояс');try{new Intl.DateTimeFormat('ru-RU',{timeZone:value});return value}catch{fail(400,'Некорректный часовой пояс')}}
+  const reminderSignature=lesson=>hash([lesson.id,lesson.title,lesson.lesson_subject,lesson.lesson_type,lesson.start,lesson.end,lesson.tutor_id,lesson.student_id,lesson.status,lesson.reminder_minutes??''].join('|'))
+  const telegramDate=(value,zone)=>new Intl.DateTimeFormat('ru-RU',{weekday:'short',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit',timeZone:zone}).format(new Date(value))
+  const fullLesson=lesson=>({...lesson,tutor_name:get('SELECT name FROM users WHERE id=?',lesson.tutor_id)?.name||'Репетитор',student_name:get('SELECT name FROM users WHERE id=?',lesson.student_id)?.name||'Ученик'})
+  function enqueueTelegram({userId,lessonId=null,signature=null,kind,message,scheduledAt=Date.now(),dedupeKey}){
+    const at=new Date(scheduledAt).toISOString(),created=new Date().toISOString()
+    run("INSERT OR IGNORE INTO telegram_outbox(id,dedupe_key,user_id,lesson_id,lesson_signature,kind,message,scheduled_at,status,attempts,next_attempt,created_at) VALUES(?,?,?,?,?,?,?,?,'pending',0,?,?)",randomUUID(),dedupeKey,userId,lessonId,signature,kind,message,at,at,created)
+  }
+  function telegramLessonMessage(lesson,userId,kind,zone){
+    const heading={created:'Новое занятие',updated:'Занятие изменено',cancelled:'Занятие отменено',reminder:'Напоминание о занятии'}[kind]
+    const counterpart=userId===lesson.tutor_id?'Ученик: '+lesson.student_name:'Репетитор: '+lesson.tutor_name
+    const status=lesson.status==='cancelled'?'Отменено':lesson.status==='tentative'?'Предварительно':lesson.status==='completed'?'Завершено':lesson.status==='no_show'?'Не состоялось':'Подтверждено'
+    const lines=[heading,lesson.title,telegramDate(lesson.start,zone)+' — '+telegramDate(lesson.end,zone),counterpart,'Статус: '+status]
+    if(kind==='reminder')lines.splice(2,0,'Начало через '+lesson.reminder_minutes+' мин.')
+    return lines.join('\n')
+  }
+  function queueLessonMessage(lesson,userId,kind){
+    const link=get('SELECT timezone,connected_at FROM telegram_links WHERE user_id=?',userId)
+    if(!link)return
+    const full=fullLesson(lesson);if(kind==='cancelled')full.status='cancelled';const message=telegramLessonMessage(full,userId,kind,link.timezone||'UTC')
+    enqueueTelegram({userId,lessonId:lesson.id,kind,message,dedupeKey:lesson.id+':'+kind+':'+lesson.revision+':'+userId})
+  }
+  function queueSeriesCreated(seriesId){
+    const lessons=all(selectLessons+' WHERE l.series_id=? ORDER BY l.start',seriesId)
+    if(!lessons.length)return
+    const first=lessons[0],last=lessons[lessons.length-1]
+    for(const userId of [...new Set([first.tutor_id,first.student_id])]){
+      const link=get('SELECT timezone FROM telegram_links WHERE user_id=?',userId);if(!link)continue
+      const counterpart=userId===first.tutor_id?'Ученик: '+first.student_name:'Репетитор: '+first.tutor_name
+      const message=['Создана серия занятий',first.title,'Занятий: '+lessons.length,'Первое: '+telegramDate(first.start,link.timezone||'UTC'),'Последнее: '+telegramDate(last.start,link.timezone||'UTC'),counterpart].join('\n')
+      enqueueTelegram({userId,lessonId:first.id,kind:'created',message,dedupeKey:'series:'+seriesId+':created:'+userId})
+    }
+  }
+  function queueReminder(lesson,userId,link){
+    if(lesson.reminder_minutes==null||lesson.status==='cancelled'||lesson.status==='no_show')return
+    const start=Date.parse(lesson.start);if(!Number.isFinite(start)||start<=Date.now())return
+    const signature=reminderSignature(lesson),scheduledAt=Math.max(Date.now(),start-lesson.reminder_minutes*60000)
+    const full=fullLesson(lesson),message=telegramLessonMessage(full,userId,'reminder',link.timezone||'UTC')
+    enqueueTelegram({userId,lessonId:lesson.id,signature,kind:'reminder',message,scheduledAt,dedupeKey:lesson.id+':reminder:'+signature+':'+userId+':'+link.connected_at})
+  }
+  function scheduleUserReminders(userId){
+    const link=get('SELECT timezone,connected_at FROM telegram_links WHERE user_id=?',userId);if(!link)return
+    const rows=all(selectLessons+" WHERE (l.tutor_id=? OR l.student_id=?) AND l.status NOT IN ('cancelled','no_show') AND l.reminder_minutes IS NOT NULL AND l.start>? ORDER BY l.start",userId,userId,new Date().toISOString())
+    for(const lesson of rows)queueReminder(lesson,userId,link)
+  }
+  function notifyLessonChange(previous,lesson,skipEventNotification=false){
+    const oldUsers=previous?[...new Set([previous.tutor_id,previous.student_id])]:[],newUsers=[...new Set([lesson.tutor_id,lesson.student_id])]
+    const oldSignature=previous?reminderSignature(previous):null,newSignature=reminderSignature(lesson)
+    if(previous&&oldSignature!==newSignature)run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind='reminder' AND status IN ('pending','sending')",lesson.id)
+    if(lesson.status==='cancelled'){
+      run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind IN ('created','updated','reminder') AND status IN ('pending','sending')",lesson.id)
+      for(const userId of oldUsers)queueLessonMessage(previous,userId,'cancelled')
+      return
+    }
+    const fields=['title','start','end','tutor_id','student_id','status','lesson_type','lesson_subject','reminder_minutes']
+    const eventChanged=!previous||fields.some(key=>(previous[key]??null)!==(lesson[key]??null))
+    if(eventChanged&&!skipEventNotification){
+      run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind IN ('created','updated') AND status IN ('pending','sending')",lesson.id)
+      if(!previous){for(const userId of newUsers)queueLessonMessage(lesson,userId,'created')}
+      else{
+        const oldSet=new Set(oldUsers),newSet=new Set(newUsers)
+        for(const userId of oldUsers)if(!newSet.has(userId))queueLessonMessage(previous,userId,'cancelled')
+        for(const userId of newUsers)queueLessonMessage(lesson,userId,oldSet.has(userId)?'updated':'created')
+      }
+    }
+    if(!previous||oldSignature!==newSignature){
+      for(const userId of newUsers){const link=get('SELECT timezone,connected_at FROM telegram_links WHERE user_id=?',userId);if(link)queueReminder(lesson,userId,link)}
+    }
+  }
+  async function telegramCall(method,payload){
+    if(!telegramConfigured)throw new Error('Telegram не настроен')
+    const response=await telegramFetch('https://api.telegram.org/bot'+telegramBotToken+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)})
+    const result=await response.json().catch(()=>null)
+    if(!response.ok||!result?.ok)throw Object.assign(new Error(result?.description||'Ошибка Telegram API'),{status:result?.error_code||response.status,retryAfter:result?.parameters?.retry_after})
+    return result.result
+  }
+  function processTelegramUpdate(update){
+    const updateId=update?.update_id
+    if(!Number.isSafeInteger(updateId)||updateId<0)return null
+    const message=update.message,chatId=String(message?.chat?.id??'')
+    return tx(()=>{
+      run('DELETE FROM telegram_updates WHERE received_at<?',new Date(Date.now()-7*86400000).toISOString())
+      const inserted=run('INSERT OR IGNORE INTO telegram_updates(update_id,received_at) VALUES(?,?)',updateId,new Date().toISOString())
+      if(!inserted.changes)return null
+      if(!message||!chatId||! /^-?\d{1,20}$/.test(chatId)||!Number.isSafeInteger(Number(chatId))||message.from?.is_bot)return null
+      if(message.chat.type!=='private')return {chatId,text:'Для подключения откройте личный чат с ботом и повторите команду.'}
+      const command=String(message.text||'').trim(),start=command.match(/^\/start(?:@[A-Za-z0-9_]+)?(?:\s+([A-Za-z0-9_-]{20,64}))?$/i)
+      if(start){
+        const payload=start[1]
+        if(!payload)return {chatId,text:'Чтобы подключить уведомления, создайте ссылку в разделе «Мой профиль» календаря и откройте её в Telegram.'}
+        const pending=get('SELECT user_id,timezone FROM telegram_link_tokens WHERE hash=? AND used=0 AND expires>?',hash(payload),Date.now())
+        if(!pending)return {chatId,text:'Ссылка недействительна или устарела. Создайте новую ссылку в профиле календаря.'}
+        const bound=get('SELECT user_id FROM telegram_links WHERE chat_id=?',chatId)
+        if(bound&&bound.user_id!==pending.user_id)return {chatId,text:'Этот Telegram уже подключён к другому аккаунту календаря.'}
+        const owner=get('SELECT name FROM users WHERE id=? AND archived=0',pending.user_id)
+        if(!owner)return {chatId,text:'Аккаунт календаря больше недоступен. Создайте новую ссылку.'}
+        const claimed=run('UPDATE telegram_link_tokens SET used=1 WHERE hash=? AND used=0 AND expires>?',hash(payload),Date.now())
+        if(!claimed.changes)return {chatId,text:'Ссылка уже использована. Создайте новую ссылку в профиле календаря.'}
+        const connectedAt=new Date().toISOString(),username=typeof message.from?.username==='string'?message.from.username.slice(0,64):''
+        run('DELETE FROM telegram_links WHERE user_id=?',pending.user_id)
+        run("UPDATE telegram_outbox SET status='cancelled' WHERE user_id=? AND status IN ('pending','sending')",pending.user_id)
+        run('INSERT INTO telegram_links(user_id,chat_id,username,timezone,connected_at) VALUES(?,?,?,?,?)',pending.user_id,chatId,username,pending.timezone||'UTC',connectedAt)
+        scheduleUserReminders(pending.user_id)
+        return {chatId,text:'Готово, '+owner.name+'! Telegram подключён. Теперь сюда будут приходить уведомления о занятиях и выбранные напоминания. Отключить их можно в профиле календаря или командой /stop.'}
+      }
+      if(/^\/(?:stop|unlink)(?:@[A-Za-z0-9_]+)?$/i.test(command)){
+        const link=get('SELECT user_id FROM telegram_links WHERE chat_id=?',chatId)
+        if(!link)return {chatId,text:'Этот Telegram не подключён к календарю.'}
+        run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE user_id=? AND status IN ('pending','sending')",link.user_id)
+        run('DELETE FROM telegram_links WHERE user_id=?',link.user_id)
+        run('DELETE FROM telegram_link_tokens WHERE user_id=?',link.user_id)
+        return {chatId,text:'Уведомления отключены. Чтобы подключить их снова, создайте новую ссылку в профиле календаря.'}
+      }
+      if(/^\/help(?:@[A-Za-z0-9_]+)?$/i.test(command))return {chatId,text:'Я отправляю уведомления о создании, переносе и отмене занятий, а также напоминания перед началом. Подключение и настройка напоминаний доступны в профиле календаря. Для отключения отправьте /stop.'}
+      return null
+    })
+  }
+  let telegramDraining=false,closeRequested=false,databaseClosed=false,telegramTimer=null
+  const closeDatabase=()=>{if(!databaseClosed){databaseClosed=true;db.close()}}
+  async function drainTelegramOutbox(){
+    if(!telegramConfigured||telegramDraining)return 0
+    telegramDraining=true
+    try{
+      const now=new Date().toISOString(),lease=new Date(Date.now()+60000).toISOString()
+      const jobs=tx(()=>{
+        const due=all("SELECT o.*,l.chat_id,l.timezone FROM telegram_outbox o LEFT JOIN telegram_links l ON l.user_id=o.user_id WHERE (o.status='pending' AND o.next_attempt<=?) OR (o.status='sending' AND o.lease_until<=?) ORDER BY o.scheduled_at LIMIT 25",now,now),claimed=[]
+        for(const row of due){
+          if(!row.chat_id){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",row.id);continue}
+          const result=run("UPDATE telegram_outbox SET status='sending',attempts=attempts+1,lease_until=? WHERE id=? AND ((status='pending' AND next_attempt<=?) OR (status='sending' AND lease_until<=?))",lease,row.id,now,now)
+          if(result.changes)claimed.push({...row,attempts:row.attempts+1})
+        }
+        run("DELETE FROM telegram_outbox WHERE status IN ('sent','failed','cancelled') AND created_at<?",new Date(Date.now()-90*86400000).toISOString())
+        run('DELETE FROM telegram_link_tokens WHERE expires<?',Date.now())
+        return claimed
+      })
+      let sent=0
+      for(const job of jobs){
+        const link=get('SELECT chat_id FROM telegram_links WHERE user_id=?',job.user_id)
+        if(!link||link.chat_id!==job.chat_id){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",job.id);continue}
+        let reminderLesson=null
+        if(job.kind==='reminder'){
+          const lesson=get('SELECT * FROM lessons WHERE id=?',job.lesson_id)
+          if(!lesson||lesson.status==='cancelled'||lesson.status==='no_show'||reminderSignature(lesson)!==job.lesson_signature){run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE id=?",job.id);continue}
+          reminderLesson=lesson
+        }
+        try{
+          let message=job.message
+          if(reminderLesson){
+            message=telegramLessonMessage(fullLesson(reminderLesson),job.user_id,'reminder',job.timezone||'UTC')
+            const remaining=Math.max(0,Math.ceil((Date.parse(reminderLesson.start)-Date.now())/60000))
+            message=message.replace(/Начало через \d+ мин\./,'Начало через '+remaining+' мин.')
+          }
+          await telegramCall('sendMessage',{chat_id:Number(job.chat_id),text:message,disable_web_page_preview:true})
+          run("UPDATE telegram_outbox SET status='sent',sent_at=?,lease_until=NULL,last_error=NULL WHERE id=? AND status='sending'",new Date().toISOString(),job.id);sent++
+        }catch(error){
+          const retryable=!error.status||error.status===429||error.status>=500,attempt=job.attempts,delays=[15000,60000,300000,900000,3600000]
+          const retry=retryable&&attempt<5,delay=Math.max(delays[Math.min(attempt-1,delays.length-1)],Number(error.retryAfter||0)*1000)
+          run("UPDATE telegram_outbox SET status=?,next_attempt=?,lease_until=NULL,last_error=? WHERE id=? AND status='sending'",retry?'pending':'failed',new Date(Date.now()+(retry?delay:0)).toISOString(),String(error.message||'Telegram delivery failed').slice(0,500),job.id)
+        }
+      }
+      return sent
+    }finally{telegramDraining=false;if(closeRequested)closeDatabase()}
+  }
+  function saveLesson(account,data,id,seriesId=null,skipEventNotification=false) {
     if(!['admin','tutor'].includes(account.role)) fail(403,'Недостаточно прав')
     return tx(()=>{
       const previous=id?get('SELECT * FROM lessons WHERE id=?',id):null
@@ -224,6 +401,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const payout=amount(Object.hasOwn(data,'payout_cents')?data.payout_cents:previous?previous.payout_cents:defaults?.default_payout_cents??null)
       const color=input.color??'auto'
       if(!['auto','blue','green','amber','rose','violet','teal'].includes(color))fail(400,'Некорректный цвет')
+      const reminderMinutes=Object.hasOwn(data,'reminder_minutes')?data.reminder_minutes:previous?previous.reminder_minutes:15
+      if(reminderMinutes!==null&&(!Number.isSafeInteger(reminderMinutes)||!reminderChoices.includes(reminderMinutes)))fail(400,'Некорректное напоминание')
       const type=input.lesson_type ?? 'regular', payment=input.payment_status ?? 'unpaid', receipt=input.receipt_received ?? 0
       if(!['regular','trial'].includes(type)) fail(400,'Некорректный тип занятия')
       if(!['paid','unpaid'].includes(payment)||![0,1].includes(receipt)) fail(400,'Некорректная отметка оплаты')
@@ -237,11 +416,12 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(get('SELECT role FROM users WHERE id=? AND archived=0',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=? AND archived=0',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
       if(status!=='cancelled'&&get("SELECT id FROM lessons WHERE status NOT IN ('cancelled','no_show') AND id!=? AND (tutor_id=? OR student_id=?) AND start<? AND end>?",id||'',tutor,student,end,start)) fail(409,'В это время преподаватель или ученик уже занят')
       const lessonId=id||randomUUID()
-      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=?,color=?,revision=revision+1 WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,color,id)
-      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents,series_id,color) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,seriesId,color)
+      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=?,color=?,reminder_minutes=?,revision=revision+1 WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,color,reminderMinutes,id)
+      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents,series_id,color,reminder_minutes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,seriesId,color,reminderMinutes)
       if(account.role==='admin') run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
       const lesson=get('SELECT * FROM lessons WHERE id=?',lessonId)
       run('INSERT INTO audit(actor,action,lesson_id,before,after,created) VALUES(?,?,?,?,?,?)',account.id,id?(status==='cancelled'?'deleted':'updated'):'created',lessonId,previous?JSON.stringify(previous):null,JSON.stringify(lesson),new Date().toISOString())
+      notifyLessonChange(previous,lesson,skipEventNotification)
       return lessonView(lesson,account)
     })
   }
@@ -276,6 +456,14 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       } catch(e) {if(e.status) throw e;fail(404,'Сначала соберите приложение: npm run build')}
     }
     const method=req.method
+    if(method==='POST'&&path==='/api/telegram/webhook'){
+      if(!telegramConfigured)fail(503,'Telegram webhook не настроен')
+      const supplied=String(req.headers['x-telegram-bot-api-secret-token']||''),expected=Buffer.from(telegramWebhookSecret),received=Buffer.from(supplied)
+      if(expected.length!==received.length||!timingSafeEqual(expected,received))fail(403,'Недействительный Telegram webhook')
+      const reply=processTelegramUpdate(await body(req))
+      if(reply)try{await telegramCall('sendMessage',{chat_id:Number(reply.chatId),text:reply.text,disable_web_page_preview:true})}catch(error){console.error('Telegram webhook reply failed:',error.message)}
+      return json(res,200,{ok:true})
+    }
     if(!['GET','HEAD'].includes(method)) {
       const expected=origin||(secure?'https://':'http://')+req.headers.host
       if(req.headers['x-calendar-client']!=='1'||req.headers.origin!==expected) fail(403,'Недопустимый источник запроса')
@@ -320,6 +508,20 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       return login(req,res,account)
     }
     const account=user(req)
+    if(method==='GET'&&path==='/api/v1/telegram/status'){
+      const link=get('SELECT username,connected_at FROM telegram_links WHERE user_id=?',account.id)
+      return json(res,200,{configured:telegramConfigured,connected:!!link,username:link?.username||'',connected_at:link?.connected_at||null,bot_username:telegramConfigured?botUsername:''})
+    }
+    if(method==='POST'&&path==='/api/v1/telegram/link'){
+      if(!telegramConfigured)fail(503,'Telegram-бот ещё не настроен на сервере')
+      const data=await body(req),zone=validTimezone(data.timezone??'UTC'),value=token(),expires=Date.now()+15*60000
+      tx(()=>{run('DELETE FROM telegram_link_tokens WHERE user_id=?',account.id);run('INSERT INTO telegram_link_tokens(hash,user_id,expires,used,timezone) VALUES(?,?,?,0,?)',hash(value),account.id,expires,zone)})
+      return json(res,201,{url:'https://t.me/'+botUsername+'?start='+value,bot_username:botUsername,expires_at:new Date(expires).toISOString(),timezone:zone})
+    }
+    if(method==='DELETE'&&path==='/api/v1/telegram/link'){
+      tx(()=>{run('DELETE FROM telegram_link_tokens WHERE user_id=?',account.id);run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE user_id=? AND status IN ('pending','sending')",account.id);run('DELETE FROM telegram_links WHERE user_id=?',account.id)})
+      return json(res,200,{ok:true})
+    }
     if(method==='POST'&&path==='/api/v1/logout'){
       run('DELETE FROM sessions WHERE hash=?',hash(sessionToken(req)));res.setHeader('Set-Cookie',cookie('',0));return json(res,200,{ok:true})
     }
@@ -338,7 +540,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       tx(()=>{
         if(!get('SELECT id FROM users WHERE id=? AND role=? AND archived=0',id,role))fail(404,'Участник не найден')
         if(get("SELECT id FROM lessons WHERE (student_id=? OR tutor_id=?) AND status NOT IN ('cancelled','no_show') AND end>?",id,id,new Date().toISOString()))fail(409,'Сначала перенесите или удалите будущие занятия участника')
-        run('UPDATE users SET archived=1 WHERE id=?',id);run('DELETE FROM sessions WHERE user_id=?',id);run('DELETE FROM student_access WHERE student_id=?',id)
+        run('UPDATE users SET archived=1 WHERE id=?',id);run('DELETE FROM sessions WHERE user_id=?',id);run('DELETE FROM student_access WHERE student_id=?',id);run('DELETE FROM telegram_link_tokens WHERE user_id=?',id);run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE user_id=? AND status IN ('pending','sending')",id);run('DELETE FROM telegram_links WHERE user_id=?',id)
       })
       return json(res,200,{ok:true})
     }
@@ -456,7 +658,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(data.repeats!==undefined&&!Array.isArray(data.repeats))fail(400,'Некорректное повторение')
       if(!data.repeats?.length)return json(res,201,{lesson:saveLesson(account,data)})
       const rows=occurrences(data),series=randomUUID()
-      const saved=tx(()=>rows.map((row,i)=>saveLesson(account,{...data,...row,...(i?{payment_status:'unpaid',receipt_received:0}:{})},undefined,series)))
+      const saved=tx(()=>{const items=rows.map((row,i)=>saveLesson(account,{...data,...row,...(i?{payment_status:'unpaid',receipt_received:0}:{})},undefined,series,true));queueSeriesCreated(series);return items})
       return json(res,201,{lesson:saved[0],count:saved.length})
     }
     const match=path.match(/^\/api\/v1\/lessons\/([a-f0-9-]{36})$/)
@@ -480,7 +682,12 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     if(!res.headersSent) json(res,e.status||500,{error:e.status?e.message:'Ошибка сервера'})
     else res.end()
   }))
-  server.on('close',()=>db.close())
+  server.runTelegramQueue=drainTelegramOutbox
+  server.on('close',()=>{closeRequested=true;if(telegramTimer)clearInterval(telegramTimer);if(!telegramDraining)closeDatabase()})
+  if(telegramConfigured&&telegramAutoWebhook){
+    queueMicrotask(()=>telegramCall('setWebhook',{url:webhookUrl,secret_token:telegramWebhookSecret,allowed_updates:['message'],max_connections:5}).then(()=>telegramCall('setMyCommands',{commands:[{command:'start',description:'Подключить календарь'},{command:'help',description:'Помощь'},{command:'stop',description:'Отключить уведомления'}]})).catch(error=>console.error('Telegram setup failed:',error.message)))
+  }
+  if(telegramConfigured&&telegramWorkerEnabled){telegramTimer=setInterval(()=>drainTelegramOutbox().catch(error=>console.error('Telegram delivery worker failed:',error.message)),Math.max(1000,Math.min(60000,telegramPollIntervalMs)));telegramTimer.unref();void drainTelegramOutbox().catch(error=>console.error('Telegram delivery worker failed:',error.message))}
   return server
 }
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)){

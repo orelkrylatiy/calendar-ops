@@ -38,7 +38,7 @@ test('file-backed SQLite restart preserves assignments, rates, revisions, sessio
   await stop();await start()
   assert.equal((await req('me','GET',undefined,admin)).status,200)
   const stored=(await req('lessons','GET',undefined,admin)).data.lessons[0]
-  assert.equal(stored.id,id);assert.equal(stored.revision,2);assert.equal(stored.price_cents,300025);assert.equal(stored.payout_cents,200050);assert.equal(stored.payment_status,'paid');assert.equal(stored.receipt_received,1)
+  assert.equal(stored.id,id);assert.equal(stored.revision,2);assert.equal(stored.price_cents,300025);assert.equal(stored.payout_cents,200050);assert.equal(stored.payment_status,'paid');assert.equal(stored.receipt_received,1);assert.equal(stored.reminder_minutes,15)
   assert.equal((await req('students','GET',undefined,tutor)).data.students[0].description,'Level A2')
   assert.equal((await req('availability','GET',undefined,tutor)).data.slots[0].id,slot.data.slot.id)
   const share=await req('shared-schedule','POST',{code:shared.data.code})
