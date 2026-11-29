@@ -90,7 +90,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
   const botUsername=String(telegramBotUsername).replace(/^@/,'')
   const publicOrigin=String(origin||'').replace(/\/$/,'')
   const webhookUrl=telegramWebhookUrl|| (publicOrigin?publicOrigin+'/api/telegram/webhook':'')
-  const telegramConfigured=!!(telegramBotToken&&/^[A-Za-z0-9_]{5,32}$/.test(botUsername)&&/^[A-Za-z0-9_-]{32,256}$/.test(telegramWebhookSecret)&&webhookUrl.startsWith('https://')&&typeof telegramFetch==='function')
+  const telegramConfigured=!!(telegramBotToken&&/^[A-Za-z0-9_]{5,32}$/.test(botUsername)&&/bot$/i.test(botUsername)&&/^[A-Za-z0-9_-]{32,256}$/.test(telegramWebhookSecret)&&webhookUrl.startsWith('https://')&&typeof telegramFetch==='function')
   if(dbPath !== ':memory:') mkdirSync(dirname(resolve(dbPath)),{recursive:true,mode:0o700})
   const db = new DatabaseSync(dbPath)
   db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
@@ -497,7 +497,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     }
     if(method==='POST'&&path==='/api/v1/telegram/link'){
       if(!telegramConfigured)fail(503,'Telegram-бот ещё не настроен на сервере')
-      const data=await body(req),zone=validTimezone(data.timezone),value=token(),expires=Date.now()+15*60000
+      const data=await body(req),zone=validTimezone(data.timezone??'UTC'),value=token(),expires=Date.now()+15*60000
       tx(()=>{run('DELETE FROM telegram_link_tokens WHERE user_id=?',account.id);run('INSERT INTO telegram_link_tokens(hash,user_id,expires,used,timezone) VALUES(?,?,?,0,?)',hash(value),account.id,expires,zone)})
       return json(res,201,{url:'https://t.me/'+botUsername+'?start='+value,bot_username:botUsername,expires_at:new Date(expires).toISOString(),timezone:zone})
     }
