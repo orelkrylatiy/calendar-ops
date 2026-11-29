@@ -241,6 +241,21 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       enqueueTelegram({userId,lessonId:first.id,kind:'created',message,dedupeKey:'series:'+seriesId+':created:'+userId})
     }
   }
+  function queueSeriesCancelled(lessons){
+    if(!lessons.length)return
+    const recipients=new Map()
+    for(const lesson of lessons)for(const userId of new Set([lesson.tutor_id,lesson.student_id])){
+      if(!recipients.has(userId))recipients.set(userId,[])
+      recipients.get(userId).push(lesson)
+    }
+    for(const [userId,items] of recipients){
+      const link=get('SELECT timezone FROM telegram_links WHERE user_id=?',userId);if(!link)continue
+      const first=items[0],last=items.at(-1)
+      const counterpart=userId===first.tutor_id?'Ученик: '+first.student_name:'Репетитор: '+first.tutor_name
+      const message=['Серия занятий отменена',first.title,'Отменено занятий: '+items.length,'Первое: '+telegramDate(first.start,link.timezone||'UTC'),'Последнее: '+telegramDate(last.start,link.timezone||'UTC'),counterpart].join('\\n')
+      enqueueTelegram({userId,lessonId:first.id,kind:'cancelled',message,dedupeKey:'series:'+first.series_id+':cancelled:'+first.start+':'+userId})
+    }
+  }
   function queueReminder(lesson,userId,link){
     if(lesson.reminder_minutes==null||lesson.status==='cancelled'||lesson.status==='no_show')return
     const start=Date.parse(lesson.start);if(!Number.isFinite(start)||start<=Date.now())return
@@ -258,8 +273,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const oldSignature=previous?reminderSignature(previous):null,newSignature=reminderSignature(lesson)
     if(previous&&oldSignature!==newSignature)run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind='reminder' AND status IN ('pending','sending')",lesson.id)
     if(lesson.status==='cancelled'){
-      run("UPDATE telegram_outbox SET status='cancelled' WHERE lesson_id=? AND kind IN ('created','updated','reminder') AND status IN ('pending','sending')",lesson.id)
-      for(const userId of oldUsers)queueLessonMessage(previous,userId,'cancelled')
+      run("UPDATE telegram_outbox SET status='cancelled',lease_until=NULL WHERE lesson_id=? AND kind IN ('created','updated','reminder') AND status IN ('pending','sending')",lesson.id)
+      if(!skipEventNotification)for(const userId of oldUsers)queueLessonMessage(previous,userId,'cancelled')
       return
     }
     const fields=['title','start','end','tutor_id','student_id','status','lesson_type','lesson_subject','reminder_minutes']
@@ -666,9 +681,12 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const revision=req.headers['if-match']
       const data={status:'cancelled',...(revision===undefined?{}:{revision:Number(revision)})}
       const lesson=tx(()=>{
-        const first=saveLesson(account,data,match[1])
-        if(url.searchParams.get('scope')==='future'&&first.series_id){
-          for(const row of all("SELECT id FROM lessons WHERE series_id=? AND start>=? AND status!='cancelled' AND id!=?",first.series_id,first.start,first.id))saveLesson(account,{status:'cancelled'},row.id)
+        const existing=get('SELECT * FROM lessons WHERE id=?',match[1])
+        const futureRows=existing&&url.searchParams.get('scope')==='future'&&existing.series_id?all(selectLessons+" WHERE l.series_id=? AND l.start>=? AND l.status!='cancelled' ORDER BY l.start",existing.series_id,existing.start):null
+        const first=saveLesson(account,data,match[1],null,!!futureRows)
+        if(futureRows){
+          for(const row of futureRows)if(row.id!==first.id)saveLesson(account,{status:'cancelled'},row.id,null,true)
+          queueSeriesCancelled(futureRows)
         }
         return first
       })
