@@ -214,6 +214,7 @@ describe('Calendar Ops workspace',()=>{
     cy.request('/api/v1/lessons').then(({body})=>{const existing=body.lessons.find(l=>l.subject==='german');const start=new Date(day+'T13:00:00');const end=new Date(start.getTime()+3600000);return api('lessons',{subject:'german',title:'Тестовое занятие для удаления',tutor_id:existing.tutor_id,student_id:existing.student_id,start:start.toISOString(),end:end.toISOString()})})
     cy.visit('/')
     cy.contains('button','Доска').click()
+    cy.contains('button','Сбросить').click()
     cy.contains('.lesson','Тестовое занятие для удаления').click()
     cy.contains('button','Удалить занятие').click()
     cy.contains('button','Только эту запись').click()
