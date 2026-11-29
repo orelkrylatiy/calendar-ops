@@ -206,12 +206,7 @@ describe('Calendar Ops workspace',()=>{
     cy.get('[data-time-grid-date]').should('have.length.at.least',2).then(days=>{
       const first=days[0].dataset.timeGridDate,second=days[1].dataset.timeGridDate
       cy.wrap({first,second}).as('days')
-      api('users').then(({body})=>{
-        const tutor=body.users.find(u=>u.role==='tutor'),student=body.users.find(u=>u.role==='student'&&!u.guest)
-        const data={subject:'english',tutor_id:tutor.id,student_id:student.id,status:'confirmed'}
-        api('lessons','POST',{...data,start:iso(first,'15:00'),end:iso(first,'16:00')}).then(({body})=>cy.wrap(body.lesson.id).as('moving'))
-        api('lessons','POST',{...data,start:iso(second,'17:00'),end:iso(second,'18:00')}).then(({body})=>cy.wrap(body.lesson.id).as('blocking'))
-      })
+      api('invites','POST',{role:'tutor',languages:['english']}).then(({body})=>api('register','POST',{code:body.code,name:'Drag tutor',username:'drag-tutor',password:'abcdef'})).then(({body})=>{const tutor=body.user;api('login','POST',{username:'owner',password:'local-browser-test-password'});api('students','POST',{name:'Drag student',subject:'english',tutor_id:tutor.id}).then(({body})=>{const data={subject:'english',tutor_id:tutor.id,student_id:body.student.id,status:'confirmed'};api('lessons','POST',{...data,start:iso(first,'15:00'),end:iso(first,'16:00')}).then(({body})=>cy.wrap(body.lesson.id).as('moving'));api('lessons','POST',{...data,start:iso(second,'17:00'),end:iso(second,'18:00')}).then(({body})=>cy.wrap(body.lesson.id).as('blocking'))})})
     })
     cy.reload()
     const drag=(id,targetDay,from,to)=>{
