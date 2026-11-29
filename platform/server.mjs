@@ -260,7 +260,11 @@ export function createApp({
   }
   function deleteEvent(userId, id, baseRevision) {
     const previous = get('SELECT * FROM events WHERE id=? AND user_id=? AND deleted_at IS NULL', id, userId)
-    if (!previous) fail(404, 'Событие не найдено')
+    if (!previous) {
+      const deleted = get('SELECT id,deleted_at FROM events WHERE id=? AND user_id=?', id, userId)
+      if (deleted?.deleted_at) return { id, deleted_at: deleted.deleted_at }
+      fail(404, 'Событие не найдено')
+    }
     if (!Number.isSafeInteger(baseRevision) || baseRevision !== previous.revision) fail(409, 'Событие изменилось на сервере. Обновите календарь')
     const stamp = now()
     run("UPDATE events SET deleted_at=?,revision=revision+1,source='local',updated_at=? WHERE id=? AND user_id=?", stamp, stamp, id, userId)
