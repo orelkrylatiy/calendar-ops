@@ -359,7 +359,7 @@ async function queueEventChange(op, previous, value) {
       await saveLocalSnapshot()
     } else notify('Сохранено на устройстве. Синхронизация произойдёт при подключении.', 'warning')
   } catch (error) {
-    if (!error.status && navigator.onLine) { offline = true; currentPage = 'calendar' }
+    if (error instanceof TypeError && navigator.onLine) { offline = true; currentPage = 'calendar' }
     notify('Не удалось завершить синхронизацию: ' + error.message, 'warning')
   }
   render()
