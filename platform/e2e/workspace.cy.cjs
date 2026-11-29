@@ -37,7 +37,12 @@ describe('Calendar Ops personal calendar', () => {
       const url = new URL(link, window.location.origin)
       cy.visit(url.href)
       cy.contains('h1', 'Расписание').should('be.visible')
-      cy.contains('.sx__calendar-wrapper', 'Встреча с командой').should('exist')
+      cy.contains('.sx__calendar-wrapper', 'Встреча с командой').should('exist').click()
+      cy.get('dialog').should('be.visible')
+      cy.contains('dialog', 'Встреча с командой').should('be.visible')
+      cy.contains('dialog button', 'Удалить событие').should('not.exist')
+      cy.contains('dialog button', 'Сохранить').should('not.exist')
+      cy.contains('dialog button', 'Закрыть').click()
     })
 
     cy.visit('/')
