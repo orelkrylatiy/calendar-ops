@@ -680,7 +680,7 @@ export function createApp({
         const previousLocal = existing ? get('SELECT * FROM calendars WHERE id=? AND user_id=? AND archived=0', existing.local_calendar_id, account.id) : null
         const local = requestedLocal || previousLocal
         if (existing && local && local.id !== existing.local_calendar_id) {
-          const linkedEvents = get('SELECT count(*) AS count FROM events WHERE user_id=? AND calendar_id=? AND google_event_id IS NOT NULL', account.id, existing.local_calendar_id)?.count || 0
+          const linkedEvents = get('SELECT count(*) AS count FROM events WHERE user_id=? AND calendar_id=?', account.id, existing.local_calendar_id)?.count || 0
           if (linkedEvents) fail(409, 'В этом календаре уже есть синхронизированные события. Сначала переместите их в Google Calendar')
         }
         return { external, remoteCalendar, summary, local, timezone: remoteCalendar.timeZone || item.timezone || 'UTC' }
