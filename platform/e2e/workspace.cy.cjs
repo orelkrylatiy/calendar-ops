@@ -19,6 +19,15 @@ describe('Calendar Ops personal calendar', () => {
     cy.contains('dialog button', 'Сохранить').click()
     cy.contains('.sx__calendar-wrapper', 'Встреча с командой').should('exist')
 
+    cy.contains('button', '+ Событие').click()
+    cy.get('dialog input[name=title]').type('День рождения')
+    cy.get('dialog input[name=all_day]').check()
+    cy.get('dialog input[name=start_date]').invoke('val').then(date => {
+      cy.get('dialog input[name=end_date]').clear().type(date)
+    })
+    cy.contains('dialog button', 'Сохранить').click()
+    cy.contains('.sx__date-grid-event', 'День рождения').should('exist')
+
     cy.contains('button', 'Настройки').click()
     cy.get('.share-form input[name=name]').clear().type('Моё публичное расписание')
     cy.contains('.share-form button', 'Создать ссылку').click()
