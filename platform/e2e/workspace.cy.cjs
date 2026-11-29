@@ -13,6 +13,8 @@ describe('Calendar Ops workspace',()=>{
     cy.get('html').should('have.attr','data-theme','dark')
     cy.contains('button','Светлая').click()
     cy.get('.sx__calendar-wrapper').should('exist')
+    cy.get('.sx__week-grid__hour-text').should('have.length',24).each(n=>expect(n.text()).to.match(/:00$/))
+    cy.get('.sx__today-button').click()
     cy.get('.live-clock').should('contain','UTC')
     cy.get('input[aria-label="Масштаб календаря"]').should('not.exist')
     cy.get('.calendar-host').then(n=>expect(n[0].scrollWidth).to.be.lte(n[0].clientWidth+1))

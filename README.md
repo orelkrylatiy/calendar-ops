@@ -98,3 +98,5 @@ Whole-ruble values are displayed without redundant decimal zeros; kopecks are pr
 ## Calendar workspace v2
 
 The visual grid shows hourly labels; pointer selection and drag/resize retain 15-minute precision. Set density and full/compact editor in Profile. Weekly lessons and open/blocked availability materialize 2–52 local-week occurrences in a single transaction; deleting one or all subsequent occurrences is explicit, and paid lessons remain protected. Tutors and students manage their own time; admin can view tutor schedules. Archived participants disappear from the active roster, retain historical records, and cannot sign in; resolve future lessons before archiving. Profiles support name and small raster avatars. Tutor lesson subject is derived from the assigned student where known; legacy unspecified students still require an allowed subject.
+
+Custom colors are saved per lesson and inherited by weekly copies. Today returns to the current date and scrolls the time grid toward the current hour. The availability panel sits beside the calendar on desktop; the compact editor collapses payment details.

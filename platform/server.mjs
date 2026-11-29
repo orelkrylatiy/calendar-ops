@@ -144,6 +144,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
     const columns=new Set(all('PRAGMA table_info(lessons)').map(c=>c.name))
     if(!columns.has('lesson_type')) db.exec("ALTER TABLE lessons ADD COLUMN lesson_type TEXT NOT NULL DEFAULT 'regular' CHECK(lesson_type IN ('regular','trial'))")
     if(!columns.has('payment_status')) db.exec("ALTER TABLE lessons ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK(payment_status IN ('unpaid','paid'))")
+    if(!columns.has('color'))db.exec("ALTER TABLE lessons ADD COLUMN color TEXT NOT NULL DEFAULT 'auto' CHECK(color IN ('auto','blue','green','amber','rose','violet','teal'))")
     if(!columns.has('series_id'))db.exec('ALTER TABLE lessons ADD COLUMN series_id TEXT')
     if(!columns.has('revision'))db.exec('ALTER TABLE lessons ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1)')
     if(!columns.has('price_cents'))db.exec('ALTER TABLE lessons ADD COLUMN price_cents INTEGER CHECK(price_cents IS NULL OR (typeof(price_cents)=\'integer\' AND price_cents BETWEEN 0 AND 100000000))')
@@ -221,6 +222,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const defaults=get('SELECT default_price_cents,default_payout_cents FROM users WHERE id=?',tutor)
       const price=amount(Object.hasOwn(data,'price_cents')?data.price_cents:previous?previous.price_cents:defaults?.default_price_cents??null)
       const payout=amount(Object.hasOwn(data,'payout_cents')?data.payout_cents:previous?previous.payout_cents:defaults?.default_payout_cents??null)
+      const color=input.color??'auto'
+      if(!['auto','blue','green','amber','rose','violet','teal'].includes(color))fail(400,'Некорректный цвет')
       const type=input.lesson_type ?? 'regular', payment=input.payment_status ?? 'unpaid', receipt=input.receipt_received ?? 0
       if(!['regular','trial'].includes(type)) fail(400,'Некорректный тип занятия')
       if(!['paid','unpaid'].includes(payment)||![0,1].includes(receipt)) fail(400,'Некорректная отметка оплаты')
@@ -234,8 +237,8 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       if(get('SELECT role FROM users WHERE id=? AND archived=0',tutor)?.role!=='tutor'||get('SELECT role FROM users WHERE id=? AND archived=0',student)?.role!=='student') fail(400,'Выберите преподавателя и ученика')
       if(status!=='cancelled'&&get("SELECT id FROM lessons WHERE status NOT IN ('cancelled','no_show') AND id!=? AND (tutor_id=? OR student_id=?) AND start<? AND end>?",id||'',tutor,student,end,start)) fail(409,'В это время преподаватель или ученик уже занят')
       const lessonId=id||randomUUID()
-      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=?,revision=revision+1 WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,id)
-      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents,series_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,seriesId)
+      if(id) run('UPDATE lessons SET title=?,tutor_id=?,student_id=?,start=?,end=?,status=?,lesson_type=?,payment_status=?,receipt_received=?,lesson_subject=?,price_cents=?,payout_cents=?,color=?,revision=revision+1 WHERE id=?',title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,color,id)
+      else run('INSERT INTO lessons(id,title,tutor_id,student_id,start,end,status,lesson_type,payment_status,receipt_received,lesson_subject,price_cents,payout_cents,series_id,color) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',lessonId,title,tutor,student,start,end,status,type,payment,receipt,lessonSubject,price,payout,seriesId,color)
       if(account.role==='admin') run('INSERT OR IGNORE INTO tutor_students VALUES(?,?)',tutor,student)
       const lesson=get('SELECT * FROM lessons WHERE id=?',lessonId)
       run('INSERT INTO audit(actor,action,lesson_id,before,after,created) VALUES(?,?,?,?,?,?)',account.id,id?(status==='cancelled'?'deleted':'updated'):'created',lessonId,previous?JSON.stringify(previous):null,JSON.stringify(lesson),new Date().toISOString())
@@ -283,7 +286,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const grant=get("SELECT student_id FROM student_access WHERE hash=? AND kind='share' AND expires>?",hash(clean(input.code,100)),Date.now())
       if(!grant)fail(404,'Ссылка недействительна или истекла')
       const student=get('SELECT id,name FROM users WHERE id=?',grant.student_id)
-      const lessons=all(selectLessons+' WHERE l.student_id=? ORDER BY l.start',student.id).map(({id,title,start,end,status,lesson_type,tutor_name,student_name,subject})=>({id,title,start,end,status,lesson_type,tutor_name,student_name,subject}))
+      const lessons=all(selectLessons+' WHERE l.student_id=? ORDER BY l.start',student.id).map(({id,title,start,end,status,lesson_type,tutor_name,student_name,subject,color})=>({id,title,start,end,status,lesson_type,tutor_name,student_name,subject,color}))
       return json(res,200,{student,lessons})
     }
     if(method==='POST'&&path==='/api/v1/login'){
