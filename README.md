@@ -100,3 +100,15 @@ Whole-ruble values are displayed without redundant decimal zeros; kopecks are pr
 The visual grid shows hourly labels; pointer selection and drag/resize retain 15-minute precision. Set density and full/compact editor in Profile. Weekly lessons and open/blocked availability materialize 2–52 local-week occurrences in a single transaction; deleting one or all subsequent occurrences is explicit, and paid lessons remain protected. Tutors and students manage their own time; admin can view tutor schedules. Archived participants disappear from the active roster, retain historical records, and cannot sign in; resolve future lessons before archiving. Profiles support name and small raster avatars. Tutor lesson subject is derived from the assigned student where known; legacy unspecified students still require an allowed subject.
 
 Custom colors are saved per lesson and inherited by weekly copies; the lesson editor uses a visual color palette. New lessons default to confirmed status. Payment and extra settings stay collapsed on opening. The full editor is explicitly centered and constrained to the viewport. Today returns to the current date and scrolls the time grid toward the current hour. The availability panel sits beside the calendar on desktop; the compact editor collapses payment details.
+
+
+## Telegram notifications
+
+Toast notifications in the browser use the locally bundled [Toastify.js](https://github.com/apvarun/toastify-js) library (MIT). Telegram is optional and stays disabled until the server has a bot token, username, webhook secret and public HTTPS webhook URL.
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token and username.
+2. Add `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` (without `@`) and `TELEGRAM_WEBHOOK_SECRET` to the deployment environment. Generate a strong webhook secret with `openssl rand -hex 32`.
+3. Set `CALENDAR_ORIGIN` to the public HTTPS origin. By default the server registers `CALENDAR_ORIGIN/api/telegram/webhook` with Telegram on startup. If your reverse proxy uses a different path, set `TELEGRAM_WEBHOOK_URL` explicitly.
+4. Restart the app, then users can open «Мой профиль» → «Подключить Telegram». The single-use deep link expires after 15 minutes. `/stop` or the profile button unlinks the account.
+
+Each new lesson defaults to a 15-minute reminder; the editor also offers 5, 10, 30 and 60 minutes or one day, plus «Не напоминать». Existing lessons migrate with reminders disabled. Lifecycle notifications go to connected tutors and students. Reminder jobs and delivery retries are stored in SQLite and processed by the always-on Node worker, so keep the database on persistent storage and run one app instance (the SQLite scheduler is not a serverless/background-queue service). Never commit bot credentials.
