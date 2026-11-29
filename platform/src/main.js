@@ -1,4 +1,6 @@
 import 'temporal-polyfill/global'
+import Toastify from './vendor/toastify-es.js'
+import './vendor/toastify.css'
 import { createCalendar, createViewDay, createViewWeek, createViewMonthGrid, createViewList } from '@schedule-x/calendar/src'
 import { createCurrentTimePlugin } from '@schedule-x/current-time/src'
 import { createCalendarControlsPlugin } from '@schedule-x/calendar-controls/src'
@@ -67,7 +69,15 @@ const select=(name,options,value='')=>{
   const node=el('select',{name,required:''},options.map(([id,label])=>el('option',{value:id},label)));node.value=value;return node
 }
 let noticeTimer
-function notice(message){const node=document.querySelector('#notice');if(node){node.textContent=message;node.classList.toggle('toast',!!account);clearTimeout(noticeTimer);if(account&&message)noticeTimer=setTimeout(()=>{node.textContent='';node.classList.remove('toast')},6500)}}
+function notice(message,type='info'){
+  if(!message)return
+  if(account&&!offline&&!embed&&!shared){
+    const background={success:'#176b48',error:'#b42318',info:'#334155'}[type]||'#334155'
+    Toastify({text:String(message),duration:type==='error'?5200:3600,gravity:'top',position:'right',close:true,stopOnFocus:true,escapeMarkup:true,ariaLive:type==='error'?'assertive':'polite',className:'calendar-toast calendar-toast-'+type,style:{background}}).showToast()
+    return
+  }
+  const node=document.querySelector('#notice');if(node){node.textContent=message;node.classList.toggle('toast',!!account);clearTimeout(noticeTimer);if(account&&message)noticeTimer=setTimeout(()=>{node.textContent='';node.classList.remove('toast')},6500)}
+}
 function openDialog(dialog){
   const isOutside=e=>{const r=dialog.getBoundingClientRect();return e.target===dialog&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)}
   let outside=false
@@ -144,6 +154,8 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
     field('Продолжительность',select('duration_preset',[['30','30 минут'],['45','45 минут'],['60','60 минут'],['90','90 минут'],['custom','Своя продолжительность']],lesson&&![30,45,60,90].includes(durationOf(lesson))?'custom':String(lesson?durationOf(lesson):[30,45,60,90].includes((Date.parse(end)-Date.parse(start))/60000)?(Date.parse(end)-Date.parse(start))/60000:'custom'))),
     field('Дата занятия',input('lesson_date','date',{value:localInput(start).slice(0,10)})),
     el('div',{class:'date-fields'},field('Начало (24 ч)',input('start','text',{value:localInput(start).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'09:00',maxlength:'5'})),field('Конец (24 ч)',input('end','text',{value:localInput(end).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'10:00',maxlength:'5'}))),
+    field('Напоминание в Telegram',select('reminder_minutes',[['none','Не напоминать'],['5','За 5 минут'],['10','За 10 минут'],['15','За 15 минут'],['30','За 30 минут'],['60','За 1 час'],['1440','За 1 день']],lesson?(lesson.reminder_minutes==null?'none':String(lesson.reminder_minutes)):'15')),
+    el('p',{class:'form-hint'},'Напоминание отправится в Telegram репетитору и ученику, если они подключили бота.'),
     el('p',{class:'form-hint'},'Если конец раньше начала, занятие заканчивается на следующий день.'),
     !lesson?repeatFields():lesson.series_id?el('p',{class:'form-hint'},'Еженедельная серия · изменение только этого занятия'):null,
     field('Статус занятия',select('status',Object.entries(statuses),lesson?statusOf(lesson):'confirmed')),el('p',{class:'form-hint'},'По умолчанию занятие создаётся подтверждённым.'),
@@ -179,16 +191,16 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
   endField.addEventListener('change',()=>{const diff=endTime()-startTime();if(diff>0){duration=diff;syncPreset()}})
   preset.addEventListener('change',()=>{if(preset.value!=='custom'){duration=Number(preset.value)*60000;syncEnd()}else endField.focus()})
   form.addEventListener('submit',async e=>{e.preventDefault();const submit=form.querySelector('button[type=submit]');submit.disabled=true;try{
-    const data=Object.fromEntries(new FormData(form));delete data.repeat_weeks;delete data.repeat_weekly;delete data.duration_preset;delete data.lesson_date;data.receipt_received=form.elements.receipt_received.checked?1:0;data.start=startTime().toISOString();data.end=endTime().toISOString();if(lesson&&data.subject===lesson.subject&&(!data.tutor_id||data.tutor_id===lesson.tutor_id))delete data.subject
+    const data=Object.fromEntries(new FormData(form));delete data.repeat_weeks;delete data.repeat_weekly;delete data.duration_preset;delete data.lesson_date;data.receipt_received=form.elements.receipt_received.checked?1:0;data.reminder_minutes=data.reminder_minutes==='none'?null:Number(data.reminder_minutes);data.start=startTime().toISOString();data.end=endTime().toISOString();if(lesson&&data.subject===lesson.subject&&(!data.tutor_id||data.tutor_id===lesson.tutor_id))delete data.subject
     if(account.role==='admin'){data.price_cents=toCents(data.price_cents);data.payout_cents=toCents(data.payout_cents)}
     if(lesson)data.revision=lesson.revision
     else data.repeats=weeklyRepeats(form,data.start,data.end)
     if(lesson&&data.payment_status===paymentOf(lesson))delete data.payment_status
     if(lesson&&data.receipt_received===(lesson.receipt_received??0))delete data.receipt_received
-    await api('lessons'+(lesson?'/'+lesson.id:''),lesson?'PATCH':'POST',data);dialog.close();await refresh()
+    const saved=await api('lessons'+(lesson?'/'+lesson.id:''),lesson?'PATCH':'POST',data);dialog.close();await refresh();notice(lesson?'Занятие обновлено':(saved.count>1?'Создано занятий: '+saved.count:'Занятие создано'),'success')
   }catch(error){form.querySelector('[role=alert]').textContent=error.message}finally{submit.disabled=false}})
   if(lesson)form.append(button('Обновить данные занятия',async()=>{dialog.close();await refresh()}))
-  if(lesson&&paymentOf(lesson)!=='paid'&&lesson.receipt_received!==1)form.append(button('Удалить занятие',async()=>{deleteChoice(lesson.series_id,'занятие',async scope=>{try{await api('lessons/'+lesson.id+'?scope='+scope,'DELETE',undefined,{'If-Match':String(lesson.revision)});dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}})}))
+  if(lesson&&paymentOf(lesson)!=='paid'&&lesson.receipt_received!==1)form.append(button('Удалить занятие',async()=>{deleteChoice(lesson.series_id,'занятие',async scope=>{try{await api('lessons/'+lesson.id+'?scope='+scope,'DELETE',undefined,{'If-Match':String(lesson.revision)});dialog.close();await refresh();notice(scope==='future'?'Серия занятий удалена':'Занятие удалено','success')}catch(error){form.querySelector('[role=alert]').textContent=error.message}})}))
   dialog.append(form);openDialog(dialog)
 }
 const canAvailability=()=>['tutor','student'].includes(account?.role)&&!offline&&!embed&&!shared
@@ -245,14 +257,39 @@ function availabilityPanel(host){
   host.append(panel)
 }
 function avatarNode(user){return el('span',{class:'avatar'},user.avatar?el('img',{src:user.avatar,alt:''}):user.name.slice(0,1).toUpperCase())}
-function profileDialog(){
+async function profileDialog(){
   if(offline||shared||embed)return
   const dialog=el('dialog',{class:'dialog'}),preview=avatarNode(account),file=el('input',{type:'file',accept:'image/png,image/jpeg,image/webp'})
+  const telegramPanel=el('section',{class:'telegram-settings'},el('h3',{},'Telegram'),el('p',{class:'muted'},'Проверяем подключение…'))
   let avatar=account.avatar||'',pending=false
-  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},'Мой профиль'),button('×',()=>dialog.close(),'icon')),preview,field('Имя',input('name','text',{value:account.name,maxlength:'120'})),field('Аватар',file),button('Убрать аватар',()=>{avatar='';preview.replaceChildren(account.name[0]);file.value=''}),field('Редактор',select('editor',[['full','Большая модалка'],['compact','Компактная справа']],compactEditor?'compact':'full')),field('Масштаб календаря',select('density',[['960','Компактный'],['1440','Обычный'],['1920','Крупный']],String(gridHeight))),canAvailability()?button('Моё свободное время',()=>{dialog.close();view='calendar';availabilityOpen=true;availabilityMode=true;calendarView='week';render()}):null,el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
+  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},'Мой профиль'),button('×',()=>dialog.close(),'icon')),preview,field('Имя',input('name','text',{value:account.name,maxlength:'120'})),field('Аватар',file),button('Убрать аватар',()=>{avatar='';preview.replaceChildren(account.name[0]);file.value=''}),field('Редактор',select('editor',[['full','Большая модалка'],['compact','Компактная справа']],compactEditor?'compact':'full')),field('Масштаб календаря',select('density',[['960','Компактный'],['1440','Обычный'],['1920','Крупный']],String(gridHeight))),canAvailability()?button('Моё свободное время',()=>{dialog.close();view='calendar';availabilityOpen=true;availabilityMode=true;calendarView='week';render()}):null,telegramPanel,el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
+  async function updateTelegramPanel(){
+    const heading=el('h3',{},'Telegram')
+    telegramPanel.replaceChildren(heading,el('p',{class:'muted'},'Загружаем настройки…'))
+    try{
+      const status=await api('telegram/status')
+      if(!status.configured){
+        telegramPanel.replaceChildren(heading,el('p',{class:'muted'},'Telegram-бот пока не настроен на сервере. Администратору нужно задать TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_USERNAME, TELEGRAM_WEBHOOK_SECRET и публичный HTTPS-адрес webhook.'))
+        if(status.connected)telegramPanel.append(button('Удалить старую привязку',async()=>{try{await api('telegram/link','DELETE');await updateTelegramPanel();notice('Привязка Telegram удалена','success')}catch(error){notice(error.message,'error')}},'secondary'))
+        return
+      }
+      if(status.connected){
+        telegramPanel.replaceChildren(heading,el('p',{},'Подключён'+(status.username?' · @'+status.username:'')),el('p',{class:'muted'},'Уведомления о новых, изменённых и отменённых занятиях будут приходить сюда.'),button('Отключить Telegram',async()=>{try{await api('telegram/link','DELETE');await updateTelegramPanel();notice('Telegram отключён','success')}catch(error){notice(error.message,'error')}},'secondary'))
+        return
+      }
+      const create=button('Подключить Telegram',async()=>{
+        create.disabled=true
+        try{
+          const link=await api('telegram/link','POST',{timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC'})
+          telegramPanel.replaceChildren(heading,el('p',{},'Ссылка действует 15 минут и используется один раз.'),el('a',{href:link.url,target:'_blank',rel:'noopener noreferrer',class:'telegram-link'},'Открыть Telegram'),button('Скопировать ссылку',async()=>{try{await navigator.clipboard.writeText(link.url);notice('Ссылка скопирована','success')}catch{notice('Не удалось скопировать ссылку','error')}},'secondary'))
+        }catch(error){notice(error.message,'error');create.disabled=false}
+      },'primary')
+      telegramPanel.replaceChildren(heading,el('p',{class:'muted'},'Подключите личный Telegram, чтобы получать изменения занятий и напоминания, даже когда календарь закрыт.'),create)
+    }catch(error){telegramPanel.replaceChildren(heading,el('p',{class:'muted'},error.message))}
+  }
   file.addEventListener('change',async()=>{if(!file.files[0])return;pending=true;try{const image=await createImageBitmap(file.files[0]),canvas=document.createElement('canvas');canvas.width=96;canvas.height=96;const size=Math.min(image.width,image.height);canvas.getContext('2d').drawImage(image,(image.width-size)/2,(image.height-size)/2,size,size,0,0,96,96);image.close();avatar=canvas.toDataURL('image/jpeg',.8);preview.replaceChildren(el('img',{src:avatar,alt:''}))}catch{form.querySelector('[role=alert]').textContent='Не удалось прочитать изображение'}finally{pending=false}})
-  form.addEventListener('submit',async e=>{e.preventDefault();if(pending)return;try{await api('me','PATCH',{name:form.elements.name.value,avatar});compactEditor=form.elements.editor.value==='compact';gridHeight=Number(form.elements.density.value)||1440;localStorage.setItem('calendar-ops-editor',compactEditor?'compact':'full');localStorage.setItem('calendar-ops-grid-density-v2',String(gridHeight));dialog.close();await refresh()}catch(error){form.querySelector('[role=alert]').textContent=error.message}})
-  dialog.append(form);openDialog(dialog)
+  form.addEventListener('submit',async e=>{e.preventDefault();if(pending)return;try{await api('me','PATCH',{name:form.elements.name.value,avatar});compactEditor=form.elements.editor.value==='compact';gridHeight=Number(form.elements.density.value)||1440;localStorage.setItem('calendar-ops-editor',compactEditor?'compact':'full');localStorage.setItem('calendar-ops-grid-density-v2',String(gridHeight));dialog.close();await refresh();notice('Профиль сохранён','success')}catch(error){form.querySelector('[role=alert]').textContent=error.message}})
+  dialog.append(form);openDialog(dialog);void updateTelegramPanel()
 }
 function archiveParticipant(user){
   const dialog=el('dialog',{class:'dialog details-dialog'})
