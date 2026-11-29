@@ -252,7 +252,7 @@ export function createApp({dbPath=process.env.CALENDAR_DB || resolve(here,'data/
       const link=get('SELECT timezone FROM telegram_links WHERE user_id=?',userId);if(!link)continue
       const first=items[0],last=items.at(-1)
       const counterpart=userId===first.tutor_id?'Ученик: '+first.student_name:'Репетитор: '+first.tutor_name
-      const message=['Серия занятий отменена',first.title,'Отменено занятий: '+items.length,'Первое: '+telegramDate(first.start,link.timezone||'UTC'),'Последнее: '+telegramDate(last.start,link.timezone||'UTC'),counterpart].join('\\n')
+      const message=['Серия занятий отменена',first.title,'Отменено занятий: '+items.length,'Первое: '+telegramDate(first.start,link.timezone||'UTC'),'Последнее: '+telegramDate(last.start,link.timezone||'UTC'),counterpart].join('\n')
       enqueueTelegram({userId,lessonId:first.id,kind:'cancelled',message,dedupeKey:'series:'+first.series_id+':cancelled:'+first.start+':'+userId})
     }
   }
