@@ -25,6 +25,12 @@ const activeLesson=l=>!['cancelled','no_show'].includes(l.status)
 const occurred=l=>activeLesson(l)&&Date.parse(l.end)<=Date.now()
 const lessonTypes={regular:'Обычное',trial:'Пробное'}
 const lessonColors={auto:'Авто · по предмету',blue:'Синий',green:'Зелёный',amber:'Янтарный',rose:'Розовый',violet:'Фиолетовый',teal:'Бирюзовый'}
+const colorPicker=(value='auto')=>{
+  const hidden=el('input',{type:'hidden',name:'color',value}),label=el('span',{class:'color-picker-value'},lessonColors[value]||lessonColors.auto)
+  const swatches=Object.entries(lessonColors).map(([id,name])=>el('button',{type:'button',class:'color-swatch color-swatch-'+id,title:name,'aria-label':name,'aria-pressed':String(id===value),onclick:()=>{hidden.value=id;label.textContent=name;swatches.forEach(node=>node.setAttribute('aria-pressed',String(node===swatches.find(x=>x.dataset.color===id))))}},el('span',{class:'color-swatch-dot'})))
+  swatches.forEach((node,index)=>node.dataset.color=Object.keys(lessonColors)[index])
+  return el('div',{class:'color-picker-field'},el('div',{class:'color-picker',role:'group','aria-label':'Цвет занятия'},swatches),label,hidden)
+}
 const subjects={unspecified:'Не указан',slovak:'Словацкий язык',italian:'Итальянский язык',german:'Немецкий язык',english:'Английский язык',spanish:'Испанский язык'}
 const languages={...Object.fromEntries(Object.entries(subjects).filter(([id])=>id!=='unspecified')),slavic:'Славянские языки'}
 const subjectLabel=value=>languages[value]||subjects.unspecified
@@ -130,21 +136,21 @@ function lessonDialog(lesson,slot,slotEnd,exact=false){
   const dialog=el('dialog',{class:'dialog lesson-editor'+(compactEditor?' compact-editor':'')})
   const next=slot!=null?new Date(slot):new Date(Math.ceil((Date.now()+3600000)/1800000)*1800000)
   const start=lesson?.start||next.toISOString(),end=lesson?.end||new Date(exact&&slotEnd?Date.parse(slotEnd):next.getTime()+3600000).toISOString()
-  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},lesson?'Изменить занятие':'Новое занятие'),button(compactEditor?'Развернуть':'Компактно',()=>{compactEditor=!compactEditor;localStorage.setItem('calendar-ops-editor',compactEditor?'compact':'full');dialog.classList.toggle('compact-editor',compactEditor);form.querySelector('.editor-switch').textContent=compactEditor?'Развернуть':'Компактно';const extra=form.querySelector('.editor-extra');if(extra)extra.open=!compactEditor},'editor-switch'),button('×',()=>dialog.close(),'icon')),
+  const form=el('form',{class:'form'},el('div',{class:'dialog-head'},el('h2',{},lesson?'Изменить занятие':'Новое занятие'),button(compactEditor?'Развернуть':'Компактно',()=>{compactEditor=!compactEditor;localStorage.setItem('calendar-ops-editor',compactEditor?'compact':'full');dialog.classList.toggle('compact-editor',compactEditor);form.querySelector('.editor-switch').textContent=compactEditor?'Развернуть':'Компактно'},'editor-switch'),button('×',()=>dialog.close(),'icon')),
     account.role==='admin'?field('Репетитор',select('tutor_id',tutorOptions(),lesson?.tutor_id||selectedTutor||tutorOptions()[0][0])):null,
     field('Ученик',select('student_id',studentOptions().some(([id])=>id===lesson?.student_id)||!lesson?studentOptions():[[lesson.student_id,lesson.student_name],...studentOptions()],lesson?.student_id||selectedStudent||studentOptions()[0][0])),
     field('Предмет',select('subject',[])),el('p',{class:'subject-tag muted'}),
-    field('Тип занятия',select('lesson_type',Object.entries(lessonTypes),lesson?typeOf(lesson):'regular')),field('Цвет',select('color',Object.entries(lessonColors),lesson?.color||'auto')),
+    field('Тип занятия',select('lesson_type',Object.entries(lessonTypes),lesson?typeOf(lesson):'regular')),field('Цвет',colorPicker(lesson?.color||'auto')),
     field('Продолжительность',select('duration_preset',[['30','30 минут'],['45','45 минут'],['60','60 минут'],['90','90 минут'],['custom','Своя продолжительность']],lesson&&![30,45,60,90].includes(durationOf(lesson))?'custom':String(lesson?durationOf(lesson):[30,45,60,90].includes((Date.parse(end)-Date.parse(start))/60000)?(Date.parse(end)-Date.parse(start))/60000:'custom'))),
     field('Дата занятия',input('lesson_date','date',{value:localInput(start).slice(0,10)})),
     el('div',{class:'date-fields'},field('Начало (24 ч)',input('start','text',{value:localInput(start).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'09:00',maxlength:'5'})),field('Конец (24 ч)',input('end','text',{value:localInput(end).slice(11),pattern:'(?:[01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'10:00',maxlength:'5'}))),
     el('p',{class:'form-hint'},'Если конец раньше начала, занятие заканчивается на следующий день.'),
     !lesson?repeatFields():lesson.series_id?el('p',{class:'form-hint'},'Еженедельная серия · изменение только этого занятия'):null,
-    field('Статус занятия',select('status',Object.entries(statuses),lesson?statusOf(lesson):'tentative')),el('p',{class:'form-hint'},'Предварительное занятие резервирует время.'),
+    field('Статус занятия',select('status',Object.entries(statuses),lesson?statusOf(lesson):'confirmed')),el('p',{class:'form-hint'},'По умолчанию занятие создаётся подтверждённым.'),
     el('fieldset',{class:'payment-panel'},el('legend',{},'Оплата'),account.role==='admin'?field('Стоимость занятия, ₽',moneyInput('price_cents',lesson?.price_cents)):null,account.role==='admin'?field('Выплата репетитору, ₽',moneyInput('payout_cents',lesson?.payout_cents)):null,field('Статус оплаты',select('payment_status',Object.entries(paymentStatuses),lesson?paymentOf(lesson):'unpaid')),el('label',{class:'receipt-option'},el('input',{type:'checkbox',name:'receipt_received',value:'1',...(lesson?.receipt_received===1?{checked:''}:{})}),'Чек получен'),el('p',{class:'form-hint'},'Ручная отметка, не банковское подтверждение.')),
     el('p',{role:'alert',class:'notice'}),el('button',{type:'submit',class:'primary'},'Сохранить'))
   const paymentPanel=form.querySelector('fieldset.payment-panel:not(.repeat-fields)')
-  const extra=el('details',{class:'editor-extra',...(compactEditor?{}:{open:''})},el('summary',{},'Оплата и дополнительные параметры'));paymentPanel.replaceWith(extra);extra.append(paymentPanel)
+  const extra=el('details',{class:'editor-extra'},el('summary',{},'Оплата и дополнительные параметры'));paymentPanel.replaceWith(extra);extra.append(paymentPanel)
   if(account.role==='tutor'&&lesson){if(paymentOf(lesson)==='paid')form.elements.payment_status.querySelector('option[value=unpaid]').disabled=true;if(lesson.receipt_received===1)form.elements.receipt_received.disabled=true}
   const tutorField=form.elements.tutor_id, subjectField=form.elements.subject
   const syncLanguages=()=>{

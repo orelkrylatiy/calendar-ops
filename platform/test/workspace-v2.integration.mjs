@@ -42,7 +42,7 @@ test('profiles, personal availability, weekly atomic series, derived subjects an
   const payload={student_id:sid,start:day(0,12),end:day(0,13),color:'teal'}
   assert.equal((await req('lessons','POST',{...payload,subject:'german'},teacher.cookie)).status,400)
   const booking=await req('lessons','POST',{...payload,repeats:[{start:day(7,12),end:day(7,13)},{start:day(14,12),end:day(14,13)}]},teacher.cookie)
-  assert.equal(booking.status,201);assert.equal(booking.data.count,3);assert.equal(booking.data.lesson.lesson_subject,'english')
+  assert.equal(booking.status,201);assert.equal(booking.data.count,3);assert.equal(booking.data.lesson.lesson_subject,'english');assert.equal(booking.data.lesson.status,'confirmed')
   const rows=(await req('lessons','GET',undefined,admin)).data.lessons
   assert.equal(rows.length,3);assert.equal(new Set(rows.map(l=>l.series_id)).size,1);assert.equal(rows[0].color,'teal')
   await stop();await start()

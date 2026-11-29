@@ -35,7 +35,7 @@ test('role isolation, invite lifecycle, conflicts, audit-safe cancellation and l
   const lesson=await request('lessons','POST',payload,admin.cookie)
   assert.equal(lesson.status,201)
   assert.equal((await request('lessons','POST',payload,admin.cookie)).status,409)
-  assert.equal(lesson.data.lesson.status,'tentative')
+  assert.equal(lesson.data.lesson.status,'confirmed')
   assert.equal(lesson.data.lesson.lesson_type,'regular')
   assert.equal(lesson.data.lesson.payment_status,'unpaid')
   const lessonPath='lessons/'+lesson.data.lesson.id
