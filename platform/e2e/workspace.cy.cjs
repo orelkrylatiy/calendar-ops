@@ -102,7 +102,7 @@ describe('Calendar Ops workspace',()=>{
     cy.get('dialog input[name=color]').should('have.value','rose')
     cy.get('dialog .color-swatch[aria-label="Авто · по предмету"]').click()
     cy.get('dialog input[name=color]').should('have.value','auto')
-    cy.get('dialog.lesson-editor').should($dialog=>{const rect=$dialog[0].getBoundingClientRect();expect(rect.left).to.be.greaterThan(-1);expect(rect.right).to.be.at.most(window.innerWidth+1)})
+    cy.get('dialog.lesson-editor').should($dialog=>{const rect=$dialog[0].getBoundingClientRect();expect(rect.left).to.be.greaterThan(-1);expect(rect.right).to.be.at.most($dialog[0].ownerDocument.documentElement.clientWidth+1)})
     cy.get('dialog select[name=payment_status]').should('have.value','unpaid')
     cy.get('dialog .editor-extra summary').click()
     cy.get('dialog input[name=price_cents]').type('3000')
