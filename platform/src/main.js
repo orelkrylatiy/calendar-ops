@@ -808,7 +808,15 @@ function render() {
   } else settingsPage(content)
   const mobileNav = el('nav', { class: 'mobile-nav' },
     button('◷ Календарь', () => { currentPage = 'calendar'; render() }, currentPage === 'calendar' ? 'active' : 'nav'),
-    button('⚙ Настройки', () => { currentPage = 'settings'; render() }, currentPage === 'settings' ? 'active' : 'nav', offline))
+    button(offline ? 'Выйти' : '⚙ Настройки', async () => {
+      if (!offline) { currentPage = 'settings'; render(); return }
+      if (pendingCount && !confirm('Есть несинхронизированные изменения. Выйти и удалить их с этого устройства?')) return
+      if (navigator.onLine) { try { await api('logout', 'POST', {}) } catch {} }
+      localStorage.setItem('calendar-logged-out', '1')
+      try { await clearUserData(account.id) } catch {}
+      account = null; events = []; calendars = []; shares = []; conflicts = []
+      loginPage()
+    }, currentPage === 'settings' ? 'active' : 'nav'))
   root.append(el('div', { class: 'app-shell' }, sidebar, el('div', { class: 'workspace' }, header, content), mobileNav),
     el('div', { id: 'notice', role: 'status', 'aria-live': 'polite', class: 'notice' }))
 }
