@@ -50,9 +50,9 @@ test('Google OAuth connects and selected calendars import and export events', as
   const cookie = login.cookie
   const status = await request('/api/v1/google/status', 'GET', undefined, cookie)
   assert.equal(status.data.configured, true)
-  const auth = await request('/api/v1/google/connect', 'GET', undefined, cookie)
-  assert.equal(auth.response.status, 302)
-  const authUrl = new URL(auth.response.headers.get('location'))
+  const auth = await request('/api/v1/google/connect', 'POST', {}, cookie)
+  assert.equal(auth.response.status, 200)
+  const authUrl = new URL(auth.data.url)
   const state = authUrl.searchParams.get('state')
   assert.ok(state)
   assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256')
