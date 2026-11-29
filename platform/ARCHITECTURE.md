@@ -5,7 +5,7 @@ Calendar Ops is a single-owner personal calendar. The Schedule-X fork remains th
 ## Product scope
 
 - One private account owns multiple named, coloured calendars.
-- Events support timed and all-day dates, descriptions, locations, colours, and finite daily/weekly/monthly repeats.
+- Events support time-zone-aware timed and all-day dates, descriptions, locations, colours, and finite daily/weekly/monthly repeats.
 - Day, week, month, and list views are available.
 - Calendar visibility is selected locally; calendars are private by default.
 - Public share pages are read-only, token-protected, and can include a selected set of calendars. A share can expose event details or only busy blocks, and can be revoked.
