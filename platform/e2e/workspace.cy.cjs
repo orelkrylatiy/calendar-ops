@@ -163,6 +163,7 @@ describe('Calendar Ops workspace',()=>{
     cy.contains('.lesson','Немецкий язык').click()
     cy.get('dialog select[name=tutor_id]').should('not.exist')
     cy.get('dialog input[name=price_cents]').should('not.exist')
+    cy.get('dialog .editor-extra summary').click()
     cy.get('dialog select[name=payment_status]').select('paid')
     cy.contains('button','Сохранить').click()
     cy.get('dialog').should('not.exist')
