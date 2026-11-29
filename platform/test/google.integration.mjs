@@ -99,7 +99,7 @@ test('Google OAuth connects and selected calendars import and export events', as
   const movedLinkedEvent = await request('/api/v1/events/' + importedEvent.id, 'PATCH', {
     revision: importedEvent.revision, calendar_id: alternateCalendar.data.calendar.id
   }, cookie, { 'If-Match': String(importedEvent.revision) })
-  assert.equal(movedLinkedEvent.status, 409)
+  assert.equal(movedLinkedEvent.response.status, 409)
 
   const localEvent = await request('/api/v1/events', 'POST', {
     calendar_id: localCalendarId, title: 'Created locally',
