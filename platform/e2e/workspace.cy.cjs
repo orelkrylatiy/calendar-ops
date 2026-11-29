@@ -211,7 +211,7 @@ describe('Calendar Ops workspace',()=>{
     cy.visit('/')
     cy.contains('button','Выйти').click()
     api('login',{username:'owner',password:'local-browser-test-password'})
-    cy.request('/api/v1/lessons').then(({body})=>{const existing=body.lessons.find(l=>l.subject==='german');const start=new Date(Date.now()+10*86400000);start.setHours(15,0,0,0);const end=new Date(start.getTime()+3600000);return api('lessons',{subject:'german',tutor_id:existing.tutor_id,student_id:existing.student_id,start:start.toISOString(),end:end.toISOString()})})
+    cy.request('/api/v1/lessons').then(({body})=>{const existing=body.lessons.find(l=>l.subject==='german');const start=new Date(day+'T13:00:00');const end=new Date(start.getTime()+3600000);return api('lessons',{subject:'german',tutor_id:existing.tutor_id,student_id:existing.student_id,start:start.toISOString(),end:end.toISOString()})})
     cy.visit('/')
     cy.contains('button','Доска').click()
     cy.contains('.lesson','Немецкий язык').last().click()

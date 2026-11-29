@@ -84,6 +84,7 @@ test('Telegram links are one-use, reminders survive a restart, lifecycle updates
   assert.equal(removed.data.lesson.status,'cancelled')
   assert.equal(await server.runTelegramQueue(),1)
   assert.ok(telegramCalls.some(x=>x.payload.text?.startsWith('Занятие отменено')))
+  assert.ok(telegramCalls.some(x=>x.payload.text?.startsWith('Занятие отменено')&&x.payload.text.includes('Статус: Отменено')))
   const stopped=await webhook({update_id:1002,message:{message_id:2,from:{id:123456789,is_bot:false},chat:{id:123456789,type:'private'},date:Math.floor(Date.now()/1000),text:'/stop'}})
   assert.equal(stopped.status,200)
   assert.equal((await request('telegram/status','GET',undefined,tutor.cookie)).data.connected,false)
