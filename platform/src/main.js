@@ -218,7 +218,7 @@ async function refresh() {
   }
 }
 function eventCalendarDate(value, allDay, zone) {
-  if (allDay) return Temporal.PlainDate.from(value).toZonedDateTime({ timeZone: zone, plainTime: Temporal.PlainTime.from('00:00') })
+  if (allDay) return Temporal.PlainDate.from(value)
   return Temporal.Instant.from(value).toZonedDateTimeISO(zone)
 }
 function calendarColors() {
@@ -233,7 +233,9 @@ function calendarEvents() {
   return activeEvents().map(event => ({
     id: event.id, title: event.title, calendarId: event.calendar_id,
     start: eventCalendarDate(event.start, event.all_day, zone),
-    end: eventCalendarDate(event.end, event.all_day, zone),
+    end: event.all_day
+      ? Temporal.PlainDate.from(event.end).subtract({ days: 1 })
+      : eventCalendarDate(event.end, false, zone),
     description: [event.location, event.description].filter(Boolean).join(' · '),
     _options: { additionalClasses: ['calendar-event', 'event-' + event.id] }
   }))
