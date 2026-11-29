@@ -128,7 +128,7 @@ describe('Calendar Ops workspace',()=>{
     cy.contains('.lesson','Английский язык').should('have.class','status-confirmed')
     cy.get('select[name=status_filter]').select('tentative')
     cy.contains('.lesson','Английский язык').should('not.exist')
-    cy.get('select[name=status_filter]').select('confirmed')
+    cy.get('select[name=status_filter]').should('not.be.disabled').select('confirmed')
     cy.contains('.lesson','Английский язык').should('be.visible')
     cy.contains('.lesson','Английский язык').find('.payment-badge').should('contain','Оплачено')
     cy.get('select[name=tutor_filter]').select('Репетитор')
