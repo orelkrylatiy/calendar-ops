@@ -628,7 +628,7 @@ export function createApp({
     if (method === 'GET' && path === '/api/v1/google/calendars') {
       return json(res, 200, { calendars: await googleCalendars(account.id) })
     }
-    if (method === 'GET' && path === '/api/v1/google/connect') {
+    if (method === 'POST' && path === '/api/v1/google/connect') {
       if (!googleConfigured) fail(503, 'Google OAuth не настроен на сервере')
       const state = token(), verifier = token()
       run('DELETE FROM google_oauth_states WHERE user_id=?', account.id)
@@ -639,29 +639,36 @@ export function createApp({
         scope: 'https://www.googleapis.com/auth/calendar',
         access_type: 'offline', prompt: 'consent', state, code_challenge: challenge, code_challenge_method: 'S256'
       })
-      res.writeHead(302, { Location: 'https://accounts.google.com/o/oauth2/v2/auth?' + params.toString(), 'Cache-Control': 'no-store' })
-      return res.end()
+      return json(res, 200, { url: 'https://accounts.google.com/o/oauth2/v2/auth?' + params.toString() })
     }
     if (method === 'POST' && path === '/api/v1/google/calendars') {
       const data = await body(req)
       if (!Array.isArray(data.calendars) || data.calendars.length > 50) fail(400, 'Некорректный список календарей Google')
       const availableGoogleCalendars = new Map((await googleCalendars(account.id)).map(item => [item.id, item]))
-      tx(() => run('UPDATE google_calendar_links SET enabled=0 WHERE user_id=?', account.id))
-      const saved = []
-      for (const item of data.calendars) {
+      const seen = new Set()
+      const prepared = data.calendars.map(item => {
         if (!item || typeof item.google_calendar_id !== 'string' || item.google_calendar_id.length > 300) fail(400, 'Некорректный календарь Google')
         const external = item.google_calendar_id
+        if (seen.has(external)) fail(400, 'Календарь Google выбран несколько раз')
+        seen.add(external)
         const remoteCalendar = availableGoogleCalendars.get(external)
         if (!remoteCalendar || !['owner', 'writer'].includes(remoteCalendar.accessRole)) fail(403, 'Для двусторонней синхронизации нужны права редактора календаря Google')
         const summary = clean(remoteCalendar.summary || item.summary || external, 200)
-        let local = item.local_calendar_id ? ownedCalendar(account.id, item.local_calendar_id) : null
-        if (!local) local = createCalendarRow(account.id, 'Google · ' + summary.slice(0, 65), palette[(saved.length + 2) % palette.length], remoteCalendar.timeZone || item.timezone || 'UTC')
-        const existing = get('SELECT id FROM google_calendar_links WHERE user_id=? AND google_calendar_id=?', account.id, external)
-        const id = existing?.id || randomUUID()
-        run('INSERT INTO google_calendar_links(id,user_id,google_calendar_id,google_summary,local_calendar_id,enabled) VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,google_calendar_id) DO UPDATE SET google_summary=excluded.google_summary,local_calendar_id=excluded.local_calendar_id,enabled=1',
-          id, account.id, external, summary, local.id)
-        saved.push({ google_calendar_id: external, google_summary: summary, local_calendar_id: local.id })
-      }
+        const local = item.local_calendar_id ? ownedCalendar(account.id, item.local_calendar_id) : null
+        return { external, remoteCalendar, summary, local, timezone: remoteCalendar.timeZone || item.timezone || 'UTC' }
+      })
+      const saved = []
+      tx(() => {
+        run('UPDATE google_calendar_links SET enabled=0 WHERE user_id=?', account.id)
+        for (const item of prepared) {
+          const local = item.local || createCalendarRow(account.id, 'Google · ' + item.summary.slice(0, 65), palette[(saved.length + 2) % palette.length], item.timezone)
+          const existing = get('SELECT id FROM google_calendar_links WHERE user_id=? AND google_calendar_id=?', account.id, item.external)
+          const id = existing?.id || randomUUID()
+          run('INSERT INTO google_calendar_links(id,user_id,google_calendar_id,google_summary,local_calendar_id,enabled) VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,google_calendar_id) DO UPDATE SET google_summary=excluded.google_summary,local_calendar_id=excluded.local_calendar_id,enabled=1',
+            id, account.id, item.external, item.summary, local.id)
+          saved.push({ google_calendar_id: item.external, google_summary: item.summary, local_calendar_id: local.id })
+        }
+      })
       return json(res, 200, { calendars: saved })
     }
     if (method === 'POST' && path === '/api/v1/google/sync') {
