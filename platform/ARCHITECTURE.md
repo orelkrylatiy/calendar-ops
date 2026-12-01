@@ -1,6 +1,6 @@
 # Calendar Ops — personal calendar
 
-Calendar Ops is a single-owner personal calendar. The Schedule-X fork remains the calendar rendering engine; the product in `platform/` is deliberately independent of the upstream library packages.
+Calendar Ops is a personal calendar service with isolated accounts. The Schedule-X fork remains the calendar rendering engine; the product in `platform/` is deliberately independent of the upstream library packages.
 
 ## Product scope
 
@@ -34,4 +34,4 @@ The old tutor/student/lesson tables are not part of the new API or interface. Ex
 - Offline event changes are revision-checked on reconnect. A conflict requires choosing the local or server version.
 - Google sync covers events from 180 days in the past through 730 days in the future. Recurring Google events are imported as individual occurrences in that window. Local repeat creation creates separate events.
 - Google sync is initiated manually; no background server worker or push notifications are required.
-- The current deployment model has one configured owner account. Only the existing administrator/owner account can sign in; legacy tutor/student accounts and their sessions are no longer active. Their old rows remain in SQLite for rollback. Public viewers do not need accounts and cannot edit shared calendars.
+- Public registration is disabled by default and can be enabled with `CALENDAR_PUBLIC_REGISTRATION=1`. Each account can access only its own calendars, events, and share links. Legacy tutor/student accounts and their sessions are no longer active; their old rows remain in SQLite for rollback. Public viewers do not need accounts and cannot edit shared calendars.

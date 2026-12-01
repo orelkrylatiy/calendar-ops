@@ -1,6 +1,6 @@
 # Calendar Ops
 
-Calendar Ops is a single-owner personal calendar built on the Schedule-X calendar engine. The product lives in `platform/`; the upstream calendar packages and documentation remain a separate part of this repository.
+Calendar Ops is a personal calendar service built on the Schedule-X calendar engine. Each account has its own private calendars and events. The product lives in `platform/`; the upstream calendar packages and documentation remain a separate part of this repository.
 
 ## Product
 
@@ -13,7 +13,7 @@ Calendar Ops is a single-owner personal calendar built on the Schedule-X calenda
 - Offline event creation, editing, and deletion using IndexedDB and a mutation outbox. Changes sync when the connection returns, with revision checks and conflict resolution.
 - Optional two-way Google Calendar sync. Choose calendars, map them to local calendars, and manually import or export changes.
 
-There are no tutor, student, lesson-management, payment, or school-administration workflows in the new product. The configured owner account is the only account that can sign in. Public viewers use share links and cannot edit events.
+There are no tutor, student, lesson-management, payment, or school-administration workflows in the new product. Public registration is disabled by default and can be enabled with `CALENDAR_PUBLIC_REGISTRATION=1`. Public viewers use share links and cannot edit events.
 
 ## Local development
 
@@ -38,6 +38,7 @@ Run the Node server behind an HTTPS reverse proxy with persistent storage for SQ
 - `CALENDAR_ADMIN_USER` and a long, unique `CALENDAR_ADMIN_PASSWORD` on first start.
 - `CALENDAR_ORIGIN` to the exact public origin, for example `https://calendar.example.com`.
 - `CALENDAR_SECURE_COOKIE=1`.
+- `CALENDAR_PUBLIC_REGISTRATION=1` to allow users to create isolated accounts. New passwords must contain at least 12 characters with secure cookies enabled.
 - `CALENDAR_DB` to the SQLite file path. Relative paths are resolved from `platform/`.
 - `HOST=0.0.0.0` when the app runs inside a container; the default bind address is loopback.
 - `PORT` to the port exposed by the hosting environment.
@@ -60,7 +61,7 @@ Public share links are bearer credentials: anyone with a link can view the selec
 
 Offline snapshots are stored in browser IndexedDB and are not encrypted against other users of the same device or same-origin scripts. Avoid offline mode on shared devices. Clearing local browser data does not delete server records. Calendar and sharing settings require an internet connection; event changes can be queued offline.
 
-This is a single-owner, single-process, single-instance deployment using SQLite. Do not mount the same SQLite file into multiple app instances. Back up the database regularly.
+This is a single-process, single-instance deployment using SQLite. User accounts have separate calendars, events, and share links. Do not mount the same SQLite file into multiple app instances. Back up the database regularly.
 
 ## Checks
 
@@ -75,7 +76,7 @@ Platform CI also runs desktop and mobile Cypress smoke tests. Library CI remains
 
 ## Repository layout
 
-- `platform/server.mjs`: Node HTTP API, SQLite persistence, owner authentication, public sharing, and Google Calendar integration.
+- `platform/server.mjs`: Node HTTP API, SQLite persistence, account authentication, public sharing, and Google Calendar integration.
 - `platform/src/`: responsive Preact/Vite application and IndexedDB offline store.
 - `platform/public/`: service worker, manifest, and app icons.
 - `packages/`: Schedule-X calendar engine, plugins, and themes.

@@ -94,8 +94,14 @@ export function createApp({
   googleClientSecret = process.env.GOOGLE_CLIENT_SECRET || '',
   googleTokenEncryptionKey = process.env.GOOGLE_TOKEN_ENCRYPTION_KEY || '',
   googleRedirectUri = process.env.GOOGLE_REDIRECT_URI || '',
+  publicRegistration = process.env.CALENDAR_PUBLIC_REGISTRATION === '1',
   fetchImpl = globalThis.fetch
 } = {}) {
+  const minimumNewPassword = secure ? 12 : 6
+  const newPassword = value => {
+    if (typeof value !== 'string' || value.length < minimumNewPassword || value.length > 128) fail(400, `Пароль: ${minimumNewPassword}–128 символов`)
+    return value
+  }
   const databasePath = dbPath === ':memory:' ? dbPath : (isAbsolute(dbPath) ? dbPath : resolve(here, dbPath))
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(databasePath)
@@ -123,7 +129,9 @@ export function createApp({
     catch (error) { db.exec('ROLLBACK'); throw error }
   }
   const publicOrigin = String(origin || '').replace(/\/$/, '')
-  const redirectUri = googleRedirectUri || (publicOrigin ? publicOrigin + '/api/google/callback' : '')
+  const publicBasePath = process.env.CALENDAR_BASE_PATH || '/'
+  const publicBase = publicBasePath.endsWith('/') ? publicBasePath : publicBasePath + '/'
+  const redirectUri = googleRedirectUri || (publicOrigin ? publicOrigin + publicBase + 'api/google/callback' : '')
   const encryptionKey = googleTokenEncryptionKey ? createHash('sha256').update(googleTokenEncryptionKey).digest() : null
   const googleConfigured = !!(googleClientId && googleClientSecret && encryptionKey && redirectUri.startsWith('https://') && typeof fetchImpl === 'function')
   const encrypt = value => {
@@ -140,7 +148,13 @@ export function createApp({
     return JSON.parse(Buffer.concat([decipher.update(Buffer.from(parts[2], 'base64url')), decipher.final()]).toString('utf8'))
   }
   const accountView = account => ({ id: account.id, username: account.username, name: account.name })
-  const sessionCookie = (value, age) => 'calendar_session=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '')
+  const sessionCookie = (value, age, req) => {
+    const forwardedPrefix = req.headers['x-forwarded-prefix']
+    const cookiePath = typeof forwardedPrefix === 'string' && /^\/[a-zA-Z0-9/_-]*$/.test(forwardedPrefix)
+      ? forwardedPrefix.replace(/\/?$/, '/')
+      : process.env.CALENDAR_COOKIE_PATH || '/'
+    return 'calendar_session=' + value + '; Path=' + cookiePath + '; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '')
+  }
   const sessionToken = req => (req.headers.cookie || '').match(/(?:^|;\s*)calendar_session=([A-Za-z0-9_-]+)/)?.[1]
   function currentUser(req) {
     const raw = sessionToken(req)
@@ -153,11 +167,11 @@ export function createApp({
     if (previous) run('DELETE FROM sessions WHERE hash=?', hash(previous))
     run('DELETE FROM sessions WHERE expires<=?', Date.now())
     run('INSERT INTO sessions(hash,user_id,expires) VALUES(?,?,?)', hash(raw), account.id, Date.now() + 30 * 86400000)
-    return json(res, 200, { user: accountView(account) }, { 'Set-Cookie': sessionCookie(raw, 30 * 86400) })
+    return json(res, 200, { user: accountView(account) }, { 'Set-Cookie': sessionCookie(raw, 30 * 86400, req) })
   }
   const attempts = new Map()
   function rateLimit(req) {
-    const ip = req.socket.remoteAddress || 'unknown', stamp = Date.now(), previous = attempts.get(ip)
+    const ip = req.headers['x-real-ip'] || req.socket.remoteAddress || 'unknown', stamp = Date.now(), previous = attempts.get(ip)
     if (attempts.size > 2000) for (const [key, value] of attempts) if (value.until < stamp) attempts.delete(key)
     if (previous && previous.until > stamp) {
       previous.count += 1
@@ -205,7 +219,8 @@ export function createApp({
 
   function assertOrigin(req) {
     const expected = publicOrigin || ((secure ? 'https://' : 'http://') + req.headers.host)
-    if (req.headers['x-calendar-client'] !== '1' || req.headers.origin !== expected) fail(403, 'Недопустимый источник запроса')
+    const allowedOrigins = new Set([expected, ...(process.env.CALENDAR_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean)])
+    if (req.headers['x-calendar-client'] !== '1' || !allowedOrigins.has(req.headers.origin)) fail(403, 'Недопустимый источник запроса')
   }
   function ownedCalendar(userId, calendarId) {
     const calendar = get('SELECT * FROM calendars WHERE id=? AND user_id=? AND archived=0', calendarId, userId)
@@ -464,7 +479,7 @@ export function createApp({
     if (method === 'GET' && path === '/api/google/callback') {
       const state = url.searchParams.get('state') || '', code = url.searchParams.get('code') || ''
       const pending = state && get('SELECT * FROM google_oauth_states WHERE state_hash=? AND expires_at>?', hash(state), Date.now())
-      if (!pending || !code) { res.writeHead(302, { Location: '/?google=error' }); return res.end() }
+      if (!pending || !code) { res.writeHead(302, { Location: publicBase + '?google=error' }); return res.end() }
       run('DELETE FROM google_oauth_states WHERE state_hash=?', hash(state))
       try {
         const response = await fetchImpl('https://oauth2.googleapis.com/token', {
@@ -478,10 +493,10 @@ export function createApp({
         const value = { ...old, ...tokens, refresh_token: tokens.refresh_token || old.refresh_token, expires_at: Date.now() + Number(tokens.expires_in || 3600) * 1000 }
         if (!value.refresh_token) throw new Error('Google не выдал refresh token. Отключите доступ в Google и подключите аккаунт повторно')
         run('INSERT INTO google_connections(user_id,tokens,connected_at) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET tokens=excluded.tokens,connected_at=excluded.connected_at', pending.user_id, encrypt(value), now())
-        res.writeHead(302, { Location: '/?google=connected' }); return res.end()
+        res.writeHead(302, { Location: publicBase + '?google=connected' }); return res.end()
       } catch (error) {
         console.error('Google OAuth callback:', error.message)
-        res.writeHead(302, { Location: '/?google=error' }); return res.end()
+        res.writeHead(302, { Location: publicBase + '?google=error' }); return res.end()
       }
     }
     if (!path.startsWith('/api/')) {
@@ -495,7 +510,7 @@ export function createApp({
         return res.end(method === 'HEAD' ? undefined : readFileSync(target))
       } catch (error) { if (error.status) throw error; fail(404, 'Сначала соберите приложение: npm run build') }
     }
-    if (method === 'GET' && path === '/api/v1/config') return json(res, 200, { minPassword: 6, googleConfigured })
+    if (method === 'GET' && path === '/api/v1/config') return json(res, 200, { minPassword: minimumNewPassword, registrationEnabled: publicRegistration, googleConfigured })
     if (method === 'POST' && path === '/api/v1/public/share') {
       assertOrigin(req)
       const data = await body(req), raw = clean(data.token, 100)
@@ -526,6 +541,18 @@ export function createApp({
       if (!account || !validPassword(pass, account.password)) fail(401, 'Неверный логин или пароль')
       return login(req, res, account)
     }
+    if (method === 'POST' && path === '/api/v1/register') {
+      if (!publicRegistration) fail(404, 'Регистрация отключена')
+      assertOrigin(req); rateLimit(req)
+      const data = await body(req), handle = username(data.username), name = clean(data.name, 120), pass = newPassword(data.password)
+      if (get('SELECT id FROM users WHERE username=?', handle)) fail(409, 'Такой логин уже зарегистрирован')
+      const id = randomUUID(), storedPassword = passwordHash(pass), zone = timezone(data.timezone || 'UTC')
+      tx(() => {
+        run('INSERT INTO users(id,username,name,role,password) VALUES(?,?,?,?,?)', id, handle, name, 'admin', storedPassword)
+        createCalendarRow(id, 'Личный', palette[0], zone, 1)
+      })
+      return login(req, res, get('SELECT * FROM users WHERE id=?', id))
+    }
     const account = currentUser(req)
     if (method !== 'GET' && method !== 'HEAD') assertOrigin(req)
     if (method === 'GET' && path === '/api/v1/me') return json(res, 200, { user: accountView(account) })
@@ -537,7 +564,7 @@ export function createApp({
     if (method === 'POST' && path === '/api/v1/logout') {
       const raw = sessionToken(req)
       if (raw) run('DELETE FROM sessions WHERE hash=?', hash(raw))
-      return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0) })
+      return json(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie('', 0, req) })
     }
     if (method === 'GET' && path === '/api/v1/calendars') {
       return json(res, 200, { calendars: all('SELECT id,name,color,timezone,is_default,created_at,updated_at FROM calendars WHERE user_id=? AND archived=0 ORDER BY is_default DESC,name', account.id) })
@@ -621,7 +648,7 @@ export function createApp({
         run('INSERT INTO calendar_shares(id,user_id,token_hash,name,mode,expires_at,created_at) VALUES(?,?,?,?,?,?,?)', id, account.id, hash(raw), clean(data.name || 'Моё расписание', 80), mode, expires, now())
         for (const calendarId of ids) run('INSERT INTO calendar_share_items(share_id,calendar_id) VALUES(?,?)', id, calendarId)
       })
-      return json(res, 201, { share: { id, name: clean(data.name || 'Моё расписание', 80), mode, expires_at: expires, calendars: ids }, token: raw, url: (publicOrigin || '') + '/schedule#token=' + encodeURIComponent(raw) })
+      return json(res, 201, { share: { id, name: clean(data.name || 'Моё расписание', 80), mode, expires_at: expires, calendars: ids }, token: raw, url: (publicOrigin || '') + publicBase + 'schedule#token=' + encodeURIComponent(raw) })
     }
     const shareMatch = path.match(/^\/api\/v1\/shares\/([a-f0-9-]{36})$/)
     if (shareMatch && method === 'PATCH') {

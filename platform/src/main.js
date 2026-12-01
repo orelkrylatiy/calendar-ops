@@ -7,9 +7,13 @@ import './style.css'
 import { saveSnapshot, loadLatestSnapshot, enqueueMutation, listMutations, removeMutation, clearUserData } from './offline-store.js'
 
 const root = document.querySelector('#app')
-const publicMode = location.pathname === '/schedule'
+const basePath = location.pathname.match(/^\/(?:calendar|calendar-ops)(?:\/|$)/)?.[0] || '/'
+const route = location.pathname.startsWith(basePath) ? '/' + location.pathname.slice(basePath.length) : location.pathname
+const appUrl = path => basePath + path.replace(/^\//, '')
+const publicMode = route === '/schedule'
 const publicToken = new URLSearchParams(location.hash.slice(1)).get('token') || ''
 let account = null, calendars = [], events = [], shares = [], googleStatus = { configured: false, connected: false, calendars: [] }
+let publicRegistrationEnabled = false, registrationMode = false, minimumPassword = 6
 let calendar = null, controls = null, offline = false, currentPage = 'calendar', calendarView = matchMedia('(max-width: 700px)').matches ? 'day' : 'week', selectedDate = null
 let visibleCalendarIds = new Set(), conflicts = [], pendingCount = 0, searchTerm = '', noticeTimer = null
 let theme = localStorage.getItem('calendar-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
@@ -45,7 +49,7 @@ const notify = (message, kind = 'info') => {
   noticeTimer = setTimeout(() => { if (node) node.textContent = '' }, 5000)
 }
 async function api(path, method = 'GET', data, headers = {}) {
-  const response = await fetch('/api/v1/' + path, {
+  const response = await fetch(appUrl('api/v1/' + path), {
     method,
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', 'X-Calendar-Client': '1', ...headers },
@@ -86,17 +90,23 @@ function brand() {
 function loginPage() {
   disposeCalendar()
   root.replaceChildren()
+  const registering = registrationMode && publicRegistrationEnabled
   const form = el('form', { class: 'login-form' },
+    registering ? field('Ваше имя', el('input', { name: 'name', autocomplete: 'name', maxlength: '120', required: '' })) : null,
     field('Логин', el('input', { name: 'username', autocomplete: 'username', required: '', autofocus: '' })),
-    field('Пароль', el('input', { name: 'password', type: 'password', autocomplete: 'current-password', required: '' })),
+    field('Пароль', el('input', { name: 'password', type: 'password', autocomplete: registering ? 'new-password' : 'current-password', ...(registering ? { minlength: String(minimumPassword) } : {}), maxlength: '128', required: '' })),
+    registering ? el('p', { class: 'muted' }, `Минимум ${minimumPassword} символов.`) : null,
     el('p', { class: 'form-error', role: 'alert' }),
-    el('button', { class: 'primary', type: 'submit' }, 'Войти'))
+    el('button', { class: 'primary', type: 'submit' }, registering ? 'Создать аккаунт' : 'Войти'))
   form.addEventListener('submit', async event => {
     event.preventDefault()
     const submit = form.querySelector('button[type=submit]')
     submit.disabled = true
     try {
-      await api('login', 'POST', Object.fromEntries(new FormData(form)))
+      const data = Object.fromEntries(new FormData(form))
+      if (registering) data.timezone = timeZone()
+      await api(registering ? 'register' : 'login', 'POST', data)
+      registrationMode = false
       localStorage.removeItem('calendar-logged-out')
       await refresh()
     } catch (error) { form.querySelector('[role=alert]').textContent = error.message }
@@ -104,9 +114,11 @@ function loginPage() {
   })
   root.append(el('main', { class: 'login-screen' }, el('section', { class: 'login-card' }, brand(),
     el('p', { class: 'eyebrow' }, 'YOUR TIME, YOUR RULES'),
-    el('h1', {}, 'Всё в одном календаре.'),
-    el('p', { class: 'muted' }, 'Личное расписание, удобный доступ и синхронизация.'),
-    form, themeButton())))
+    el('h1', {}, registering ? 'Создайте аккаунт.' : 'Всё в одном календаре.'),
+    el('p', { class: 'muted' }, registering ? 'Ваш календарь будет доступен только вам.' : 'Личное расписание, удобный доступ и синхронизация.'),
+    form,
+    publicRegistrationEnabled ? button(registering ? 'Уже есть аккаунт? Войти' : 'Нет аккаунта? Зарегистрироваться', () => { registrationMode = !registering; loginPage() }) : null,
+    themeButton())))
 }
 function colorDot(color) { return el('span', { class: 'color-dot', style: 'background:' + color }) }
 function saveLocalSnapshot() {
@@ -829,6 +841,11 @@ window.addEventListener('keydown', event => {
   if (event.key.toLowerCase() === 'n') { event.preventDefault(); createEventDialog() }
   if (event.key.toLowerCase() === 't') { selectedDate = Temporal.Now.plainDateISO(timeZone()); controls?.setDate(selectedDate) }
 })
-if ('serviceWorker' in navigator && !publicMode) navigator.serviceWorker.register('/sw.js').catch(() => {})
-if (publicMode) void refreshPublic()
-else void refresh()
+if ('serviceWorker' in navigator && !publicMode) navigator.serviceWorker.register(appUrl('sw.js')).catch(() => {})
+api('config').then(config => {
+  publicRegistrationEnabled = config.registrationEnabled === true
+  minimumPassword = Number(config.minPassword) || 6
+}).catch(() => {}).finally(() => {
+  if (publicMode) void refreshPublic()
+  else void refresh()
+})

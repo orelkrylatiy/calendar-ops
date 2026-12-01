@@ -2,15 +2,15 @@
   "name": "Calendar Ops — Personal Calendar",
   "short_name": "Calendar",
   "description": "Личный календарь, общий доступ и офлайн-режим.",
-  "start_url": "/calendar",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#f6f7f8",
   "theme_color": "#f6f7f8",
   "icons": [
     {
-      "src": "/icon.svg",
+      "src": "icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
