@@ -1,4 +1,4 @@
-import { useId, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import type { FormEvent } from 'react';
 import type { BookingErrors, BookingInput } from '../domain/booking.ts';
 import { minutes } from '../domain/booking.ts';
@@ -25,13 +25,17 @@ export function BookingForm(p: Props) {
   const form = useRef<HTMLFormElement>(null);
   const duration = minutes(input.end) - minutes(input.start);
 
+  useEffect(() => {
+    form.current?.querySelector('input')?.focus();
+  }, []);
+
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     p.onSubmit();
   }
 
   const fieldError = (key: keyof BookingInput) => p.errors[key] && (
-    <small className="field-error" id={uid + key}>{p.errors[key]}</small>
+    <small className="field-error" id={uid + key} role="alert">{p.errors[key]}</small>
   );
 
   return (

@@ -147,7 +147,7 @@ export function App({ api, arm }: { api: BookingApi; arm?: (fault: DemoFault) =>
             {(!loading && !error) || data.length > 0 ? <DayTimeline date={date} bookings={data} now={now} disabled={busy || unavailable} selectedId={draft?.id} onSlot={createAt} onEdit={edit} /> : null}
           </div>
           <aside className="sidebar">
-            {draft ? <BookingForm draft={draft} errors={errors} message={formMessage} busy={busy} blocked={unavailable}
+            {draft ? <BookingForm key={draft.id ?? "new"} draft={draft} errors={errors} message={formMessage} busy={busy} blocked={unavailable}
               confirming={confirming} onChange={(input) => { setDraft({ ...draft, input }); setErrors({}); setFormMessage(null); }}
               onSubmit={() => void submit()} onCancel={clearForm} onConfirm={setConfirming} onDelete={() => void remove()} />
               : <section className="card welcome"><span className="room-icon" aria-hidden="true">▦</span><p className="eyebrow">ПЕРЕГОВОРНАЯ № 1</p><h2>Запланируйте встречу</h2><p className="muted">Нажмите на свободный интервал или кнопку «Новая бронь». Чтобы изменить или удалить встречу, выберите её в расписании.</p></section>}
