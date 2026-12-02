@@ -20,6 +20,7 @@ export function App({ api, arm }: { api: BookingApi; arm?: (fault: DemoFault) =>
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [demo, setDemo] = useState('');
+  const [armedFault, setArmedFault] = useState<DemoFault>();
   const today = localDate(now);
   const next = freeStart(date, data, now);
   const unavailable = loading || !!error;
@@ -91,7 +92,7 @@ export function App({ api, arm }: { api: BookingApi; arm?: (fault: DemoFault) =>
         setErrors(e.fields);
         if (e.status === 409 || e.status === 404) await refresh();
       }
-    } finally { setBusy(false); setDemo(''); }
+    } finally { setBusy(false); setDemo(''); setArmedFault(undefined); }
   }
 
   async function remove() {
@@ -106,11 +107,12 @@ export function App({ api, arm }: { api: BookingApi; arm?: (fault: DemoFault) =>
     } catch (e) {
       setFormMessage(e instanceof Error ? e.message : 'Не удалось удалить бронь.');
       if (e instanceof ApiError && [404, 409].includes(e.status)) await refresh();
-    } finally { setBusy(false); setDemo(''); }
+    } finally { setBusy(false); setDemo(''); setArmedFault(undefined); }
   }
 
   function simulate(fault: DemoFault) {
     arm?.(fault);
+    setArmedFault(fault === 'load' ? undefined : fault);
     if (fault === 'load') { setDemo(''); void refresh(); }
     else setDemo(fault === 'conflict' ? 'Следующее сохранение смоделирует конфликт.' : 'Следующая операция вернёт 503.');
   }
@@ -152,7 +154,7 @@ export function App({ api, arm }: { api: BookingApi; arm?: (fault: DemoFault) =>
               onSubmit={() => void submit()} onCancel={clearForm} onConfirm={setConfirming} onDelete={() => void remove()} />
               : <section className="card welcome"><span className="room-icon" aria-hidden="true">▦</span><p className="eyebrow">ПЕРЕГОВОРНАЯ № 1</p><h2>Запланируйте встречу</h2><p className="muted">Нажмите на свободный интервал или кнопку «Новая бронь». Чтобы изменить или удалить встречу, выберите её в расписании.</p></section>}
             <section className="card rules"><p className="eyebrow">ПРАВИЛА</p><h2>Условия бронирования</h2><dl><div><dt>Рабочие часы</dt><dd>09:00–18:00</dd></div><div><dt>Длительность</dt><dd>30–120 мин</dd></div><div><dt>Часовой пояс</dt><dd>Локальный</dd></div></dl><p className="muted">Пересечения не допускаются. Соседние брони могут касаться границами.</p></section>
-            {arm && <details className="card demo"><summary>Режим проверки API</summary><p className="muted">Одноразовые ошибки mock-сервера. Для проверки конфликта создайте новую бронь в свободное время.</p><div className="demo-buttons"><button type="button" className="secondary" disabled={busy || loading} onClick={() => simulate('load')}>Ошибка загрузки</button><button type="button" className="secondary" disabled={busy} onClick={() => simulate('save')}>Ошибка сохранения</button><button type="button" className="secondary" disabled={busy} onClick={() => simulate('conflict')}>Конфликт 409</button></div><p aria-live="polite">{demo}</p></details>}
+            {arm && <details className="card demo"><summary>Режим проверки API</summary><p className="muted">Одноразовые ошибки mock-сервера. Для проверки конфликта создайте новую бронь в свободное время.</p><div className="demo-buttons"><button type="button" className="secondary" disabled={busy || loading} onClick={() => simulate('load')}>Ошибка загрузки</button><button type="button" className="secondary" disabled={busy || armedFault === 'save'} onClick={() => simulate('save')}>Ошибка сохранения</button><button type="button" className="secondary" disabled={busy || armedFault === 'conflict'} onClick={() => simulate('conflict')}>Конфликт 409</button></div><p aria-live="polite">{demo}</p></details>}
           </aside>
         </div>
         <footer>Calendar Ops · Демо бронирования · Данные хранятся в этом браузере</footer>

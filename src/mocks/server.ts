@@ -26,7 +26,7 @@ const json = (body: unknown, status = 200) =>
 const error = (status: number, message: string) => json({ message }, status);
 
 function parseInput(value: unknown): BookingInput | undefined {
-  if (!value || typeof value !== 'object') return;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
   const v = value as Record<string, unknown>;
   if (typeof v.date !== 'string' || typeof v.start !== 'string' || typeof v.end !== 'string' ||
       (v.title !== undefined && typeof v.title !== 'string')) return;
@@ -47,7 +47,9 @@ export function createMockServer(
     const url = new URL(request.url);
     const match = /^\/api\/bookings(?:\/([^/]+))?$/.exec(url.pathname);
     if (!match) return error(404, 'Маршрут не найден.');
-    const recordId = match[1] ? decodeURIComponent(match[1]) : undefined;
+    let recordId: string | undefined;
+    try { recordId = match[1] ? decodeURIComponent(match[1]) : undefined; }
+    catch { return error(400, 'Некорректный идентификатор.'); }
     const method = request.method;
     if (method === 'GET' && !recordId) {
       if (fault === 'load') { fault = undefined; return error(503, 'Список временно недоступен.'); }
@@ -66,6 +68,7 @@ export function createMockServer(
     const existing = recordId ? all.find((b) => b.id === recordId) : undefined;
     if (recordId && !existing) return error(404, 'Бронирование уже удалено.');
     if (method === 'DELETE') {
+      if (fault === 'conflict') { fault = undefined; return error(409, 'Состояние изменилось на сервере. Проверьте обновлённый список.'); }
       store.write(all.filter((b) => b.id !== recordId));
       return new Response(null, { status: 204 });
     }

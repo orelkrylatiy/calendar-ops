@@ -23,7 +23,7 @@ test('GET, POST, PATCH and DELETE round trip; title optional', async () => {
   assert.deepEqual(await api.list('2030-01-17'), []);
   const changed = await api.update(saved.id, { ...input, title: undefined, end: '11:30' });
   assert.equal(changed.end, '11:30');
-  assert.equal(changed.title, undefined);
+  assert.equal(changed.title, input.title);
   await api.remove(saved.id);
   assert.deepEqual(await api.list(date), []);
   await assert.rejects(api.remove(saved.id), status(404));

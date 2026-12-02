@@ -3,13 +3,14 @@ import type { Booking, BookingErrors, BookingInput } from '../domain/booking.ts'
 export type Transport = (request: Request) => Promise<Response>;
 
 export class ApiError extends Error {
-  constructor(
-    public readonly status: number,
-    message: string,
-    public readonly fields: BookingErrors = {},
-  ) {
+  readonly status: number;
+  readonly fields: BookingErrors;
+
+  constructor(status: number, message: string, fields: BookingErrors = {}) {
     super(message);
     this.name = 'ApiError';
+    this.status = status;
+    this.fields = fields;
   }
 }
 

@@ -73,8 +73,8 @@ test('past dates and current minute with elapsed seconds are unavailable', () =>
 });
 
 test('free start finds valid minute gaps, not just half-hour boundaries', () => {
-  const b: Booking = { ...candidate('09:00', '09:17'), id: 'first' };
-  assert.equal(freeStart(tomorrow, [b], now), 557);
+  const b: Booking = { ...candidate('09:00', '09:37'), id: 'first' };
+  assert.equal(freeStart(tomorrow, [b], now), 577);
   assert.equal(freeStart(tomorrow, [existing], now, 10 * 60), 660);
   assert.equal(freeStart(yesterday, [], now), undefined);
   assert.equal(freeStart(today, [], new Date(2030, 0, 15, 17, 31)), undefined);

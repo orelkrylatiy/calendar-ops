@@ -1,5 +1,7 @@
 name: Deploy Booking
 on:
+  push:
+    branches: [feature/meeting-room-booking]
   workflow_dispatch:
 permissions:
   contents: read
@@ -8,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/feature/meeting-room-booking'
+    if: github.ref == 'refs/heads/feature/meeting-room-booking' && vars.BOOKING_DEPLOY_ENABLED == 'true'
     runs-on: ubuntu-latest
     environment: booking-demo
     env:
