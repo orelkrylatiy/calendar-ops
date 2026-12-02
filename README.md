@@ -37,12 +37,12 @@ npm run preview
 
 src/api/bookings.ts — fetch-compatible клиент; src/mocks/server.ts — независимый обработчик Request → Response. В main.tsx передаётся mock transport; для реального API достаточно передать обычный fetch в createBookingApi. Это не HTTP-сервер и не MSW: запросы перехватываются на уровне транспорта, поэтому не отображаются как сетевые запросы в DevTools. Возвращаются реальные объекты Response с HTTP-статусами.
 
-| Метод | URL | Успех |
-| --- | --- | --- |
-| GET | /api/bookings?date=YYYY-MM-DD | 200, Booking[] |
-| POST | /api/bookings | 201, Booking |
-| PATCH | /api/bookings/:id | 200, Booking |
-| DELETE | /api/bookings/:id | 204 |
+| Метод  | URL                           | Успех          |
+| ------ | ----------------------------- | -------------- |
+| GET    | /api/bookings?date=YYYY-MM-DD | 200, Booking[] |
+| POST   | /api/bookings                 | 201, Booking   |
+| PATCH  | /api/bookings/:id             | 200, Booking   |
+| DELETE | /api/bookings/:id             | 204            |
 
 400 — некорректные данные, 404 — отсутствующая бронь, 409 — конфликт, 503 — имитация временного сбоя. PATCH поддерживает частичное обновление. Проверка и запись выполняются синхронно после чтения тела. LocalStorage имитирует хранилище, без настоящей многопользовательской атомарности между вкладками или браузерами.
 

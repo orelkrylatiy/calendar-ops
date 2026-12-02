@@ -1,15 +1,30 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { earliestStart, freeStart, localDate, minutes, overlaps, shiftDate, timeString, validDate, validateBooking } from './booking.ts';
+import {
+  earliestStart,
+  freeStart,
+  localDate,
+  minutes,
+  overlaps,
+  shiftDate,
+  timeString,
+  validDate,
+  validateBooking,
+} from './booking.ts';
 import type { Booking, BookingInput } from './booking.ts';
 
 const now = new Date(2030, 0, 15, 11, 12, 1);
 const today = localDate(now);
 const tomorrow = shiftDate(today, 1);
 const yesterday = shiftDate(today, -1);
-const candidate = (start = '10:00', end = '11:00', date = tomorrow): BookingInput => ({ date, start, end });
+const candidate = (start = '10:00', end = '11:00', date = tomorrow): BookingInput => ({
+  date,
+  start,
+  end,
+});
 const existing: Booking = { ...candidate(), id: 'existing' };
-const validate = (start: string, end: string, date = tomorrow) => validateBooking(candidate(start, end, date), [], now);
+const validate = (start: string, end: string, date = tomorrow) =>
+  validateBooking(candidate(start, end, date), [], now);
 
 test('validates actual calendar dates and strict time strings', () => {
   assert.equal(validDate('2030-02-29'), false);
@@ -59,7 +74,9 @@ test('edit ignores itself but not other bookings', () => {
   assert.ok(validateBooking(candidate(), [existing], now).conflict);
   assert.deepEqual(validateBooking(candidate(), [existing], now, existing.id), {});
   const other = { ...candidate('11:00', '12:00'), id: 'other' };
-  assert.ok(validateBooking(candidate('10:30', '11:30'), [existing, other], now, existing.id).conflict);
+  assert.ok(
+    validateBooking(candidate('10:30', '11:30'), [existing, other], now, existing.id).conflict,
+  );
 });
 
 test('past dates and current minute with elapsed seconds are unavailable', () => {

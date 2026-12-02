@@ -35,7 +35,9 @@ test('creates, persists, edits and deletes a booking', async ({ page }) => {
   await expect(page.getByText('На эту дату пока нет бронирований.')).toBeVisible();
 });
 
-test('validation errors prevent invalid submission; past dates are read-only for create', async ({ page }) => {
+test('validation errors prevent invalid submission; past dates are read-only for create', async ({
+  page,
+}) => {
   await open(page);
   await newBooking(page);
   await page.getByLabel('Начало', { exact: true }).fill('10:00');
@@ -58,7 +60,9 @@ test('409 refreshes bookings and retains user input; user can recover', async ({
   await page.getByRole('button', { name: 'Конфликт 409' }).click();
   await page.getByRole('button', { name: 'Создать бронь' }).click();
   await expect(page.getByRole('alert')).toContainText('этот интервал заняли');
-  await expect(page.getByRole('button', { name: /Изменить бронь: Бронь другого пользователя/ })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: /Изменить бронь: Бронь другого пользователя/ }),
+  ).toBeVisible();
   await expect(page.getByLabel('Название')).toHaveValue('Сохранить черновик');
   await expect(page.getByLabel('Начало', { exact: true })).toHaveValue('10:00');
   await expect(page.getByLabel('Окончание', { exact: true })).toHaveValue('11:00');
@@ -80,17 +84,23 @@ test('failed save preserves draft; failed GET can be retried', async ({ page }) 
   await page.getByRole('button', { name: 'Создать бронь' }).click();
   await expect(page.getByText('Бронирование создано.')).toBeVisible();
   await page.getByRole('button', { name: 'Ошибка загрузки' }).click();
-  await expect(page.getByRole('heading', { name: 'Не удалось загрузить расписание' })).toBeVisible();
+  await expect(
+    page.getByRole('heading', { name: 'Не удалось загрузить расписание' }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Повторить запрос' }).click();
   await expect(page.getByRole('heading', { name: 'Календарь дня' })).toBeVisible();
 });
 
-test('small and desktop screens do not overflow; form and timeline render', async ({ page }, info) => {
+test('small and desktop screens do not overflow; form and timeline render', async ({
+  page,
+}, info) => {
   await open(page);
   await newBooking(page);
   for (const width of [320, 375, 768, 1280]) {
     await page.setViewportSize({ width, height: 900 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+    ).toBeTruthy();
     await expect(page.getByRole('heading', { name: 'Забронировать комнату' })).toBeVisible();
   }
   await page.screenshot({ path: info.outputPath('booking-desktop.png'), fullPage: true });

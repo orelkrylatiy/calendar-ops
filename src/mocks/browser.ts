@@ -6,11 +6,18 @@ import { createMockServer, memoryStore, seed } from './server.ts';
 function isBooking(value: unknown): value is Booking {
   if (!value || typeof value !== 'object') return false;
   const item = value as Partial<Booking>;
-  return typeof item.id === 'string' && typeof item.date === 'string' && validDate(item.date) &&
-    typeof item.start === 'string' && typeof item.end === 'string' &&
-    minutes(item.start) >= OPEN && minutes(item.end) <= CLOSE &&
-    minutes(item.end) - minutes(item.start) >= 30 && minutes(item.end) - minutes(item.start) <= 120 &&
-    (item.title === undefined || typeof item.title === 'string');
+  return (
+    typeof item.id === 'string' &&
+    typeof item.date === 'string' &&
+    validDate(item.date) &&
+    typeof item.start === 'string' &&
+    typeof item.end === 'string' &&
+    minutes(item.start) >= OPEN &&
+    minutes(item.end) <= CLOSE &&
+    minutes(item.end) - minutes(item.start) >= 30 &&
+    minutes(item.end) - minutes(item.start) <= 120 &&
+    (item.title === undefined || typeof item.title === 'string')
+  );
 }
 
 const key = 'meeting-room-booking:v1';
@@ -29,12 +36,18 @@ const store = {
         fallback.write(data);
         return data;
       }
-    } catch { /* Storage may be blocked; use session memory. */ }
+    } catch {
+      /* Storage may be blocked; use session memory. */
+    }
     return fallback.read();
   },
   write(bookings: Booking[]) {
     fallback.write(bookings);
-    try { localStorage.setItem(key, JSON.stringify(bookings)); } catch { /* Session memory remains usable. */ }
+    try {
+      localStorage.setItem(key, JSON.stringify(bookings));
+    } catch {
+      /* Session memory remains usable. */
+    }
   },
 };
 

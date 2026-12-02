@@ -24,17 +24,30 @@ export function DayTimeline({ date, bookings, now, disabled, onSlot, onEdit, sel
           <p className="eyebrow">РАСПИСАНИЕ</p>
           <h2 id="schedule-title">Календарь дня</h2>
         </div>
-        <span className="tag">{bookings.length} · {bookedMinutes} мин занято</span>
+        <span className="tag">
+          {bookings.length} · {bookedMinutes} мин занято
+        </span>
       </div>
       <div className="legend" aria-label="Обозначения">
-        <span><i className="dot available" />Свободно</span>
-        <span><i className="dot occupied" />Занято</span>
-        <span><i className="dot elapsed" />Прошедшее</span>
+        <span>
+          <i className="dot available" />
+          Свободно
+        </span>
+        <span>
+          <i className="dot occupied" />
+          Занято
+        </span>
+        <span>
+          <i className="dot elapsed" />
+          Прошедшее
+        </span>
       </div>
       {bookings.length === 0 && <p className="empty-note">На эту дату пока нет бронирований.</p>}
       <div className="timeline">
         <div className="axis" aria-hidden="true">
-          {rows.map((minute) => <span key={minute}>{timeString(minute)}</span>)}
+          {rows.map((minute) => (
+            <span key={minute}>{timeString(minute)}</span>
+          ))}
           <span className="axis-end">18:00</span>
         </div>
         <div className="grid" aria-label="Время с 09:00 до 18:00">
@@ -47,32 +60,62 @@ export function DayTimeline({ date, bookings, now, disabled, onSlot, onEdit, sel
                 className="slot"
                 type="button"
                 disabled={disabled || !usable}
-                aria-label={usable ? 'Забронировать с ' + timeString(start) : 'Слот ' + timeString(minute) + ' недоступен'}
-                onClick={() => { if (start !== undefined) onSlot(start); }}
+                aria-label={
+                  usable
+                    ? 'Забронировать с ' + timeString(start)
+                    : 'Слот ' + timeString(minute) + ' недоступен'
+                }
+                onClick={() => {
+                  if (start !== undefined) onSlot(start);
+                }}
               />
             );
           })}
-          {cutoff > OPEN && <div className="past-overlay" style={{ height: percent(cutoff) + '%' }} aria-hidden="true" />}
+          {cutoff > OPEN && (
+            <div
+              className="past-overlay"
+              style={{ height: percent(cutoff) + '%' }}
+              aria-hidden="true"
+            />
+          )}
           {bookings.map((b) => (
             <button
               type="button"
               key={b.id}
               className={'booking-block' + (b.id === selectedId ? ' selected' : '')}
-              style={{ top: percent(minutes(b.start)) + '%', height: (percent(minutes(b.end)) - percent(minutes(b.start))) + '%' }}
-              aria-label={'Изменить бронь: ' + (b.title || 'Без названия') + ', ' + b.start + '–' + b.end}
+              style={{
+                top: percent(minutes(b.start)) + '%',
+                height: percent(minutes(b.end)) - percent(minutes(b.start)) + '%',
+              }}
+              aria-label={
+                'Изменить бронь: ' + (b.title || 'Без названия') + ', ' + b.start + '–' + b.end
+              }
               onClick={() => onEdit(b)}
               disabled={disabled}
             >
               <strong>{b.title || 'Без названия'}</strong>
-              <span>{b.start}–{b.end}</span>
+              <span>
+                {b.start}–{b.end}
+              </span>
             </button>
           ))}
         </div>
       </div>
       <div className="booking-list" aria-label="Список бронирований">
         {bookings.map((b) => (
-          <button type="button" className="list-item" key={b.id} onClick={() => onEdit(b)} disabled={disabled}>
-            <span><strong>{b.title || 'Без названия'}</strong><small>{b.start}–{b.end}</small></span>
+          <button
+            type="button"
+            className="list-item"
+            key={b.id}
+            onClick={() => onEdit(b)}
+            disabled={disabled}
+          >
+            <span>
+              <strong>{b.title || 'Без названия'}</strong>
+              <small>
+                {b.start}–{b.end}
+              </small>
+            </span>
             <span aria-hidden="true">→</span>
           </button>
         ))}

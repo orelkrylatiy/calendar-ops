@@ -12,17 +12,18 @@ export function useBookings(api: BookingApi, date: string) {
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
-    setState((old) => old.date === date ? { ...old, loading: true, error: null } : initial(date));
+    setState((old) => (old.date === date ? { ...old, loading: true, error: null } : initial(date)));
     try {
       const data = await api.list(date, controller.signal);
       if (!controller.signal.aborted) setState({ date, data, loading: false, error: null });
     } catch (e) {
-      if (!controller.signal.aborted) setState((old) => ({
-        date,
-        data: old.date === date ? old.data : [],
-        loading: false,
-        error: e instanceof Error ? e.message : 'Не удалось загрузить бронирования.',
-      }));
+      if (!controller.signal.aborted)
+        setState((old) => ({
+          date,
+          data: old.date === date ? old.data : [],
+          loading: false,
+          error: e instanceof Error ? e.message : 'Не удалось загрузить бронирования.',
+        }));
     }
   }, [api, date]);
 

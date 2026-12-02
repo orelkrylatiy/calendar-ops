@@ -20,7 +20,9 @@ export function minutes(time: string): number {
 }
 
 export function timeString(value: number): string {
-  return String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0');
+  return (
+    String(Math.floor(value / 60)).padStart(2, '0') + ':' + String(value % 60).padStart(2, '0')
+  );
 }
 
 export function localDate(now = new Date()): string {
@@ -46,13 +48,15 @@ export function shiftDate(date: string, delta: number): string {
 export function earliestStart(date: string, now: Date): number {
   if (date < localDate(now)) return CLOSE;
   if (date > localDate(now)) return OPEN;
-  const elapsed = now.getHours() * 60 + now.getMinutes() +
-    (now.getSeconds() || now.getMilliseconds() ? 1 : 0);
+  const elapsed =
+    now.getHours() * 60 + now.getMinutes() + (now.getSeconds() || now.getMilliseconds() ? 1 : 0);
   return Math.max(OPEN, Math.min(CLOSE, elapsed));
 }
 
 export function overlaps(a: BookingInput, b: BookingInput): boolean {
-  return a.date === b.date && minutes(a.start) < minutes(b.end) && minutes(a.end) > minutes(b.start);
+  return (
+    a.date === b.date && minutes(a.start) < minutes(b.end) && minutes(a.end) > minutes(b.start)
+  );
 }
 
 export function validateBooking(
@@ -83,8 +87,12 @@ export function validateBooking(
   if (input.title !== undefined && input.title.length > 120) {
     errors.title = 'Не более 120 символов.';
   }
-  if (!errors.date && !errors.start && !errors.end &&
-      bookings.some((b) => b.id !== editingId && overlaps(input, b))) {
+  if (
+    !errors.date &&
+    !errors.start &&
+    !errors.end &&
+    bookings.some((b) => b.id !== editingId && overlaps(input, b))
+  ) {
     errors.conflict = 'Выбранное время пересекается с другой бронью.';
   }
   return errors;
@@ -96,7 +104,11 @@ export function freeStart(
   now: Date,
   preferred = OPEN,
 ): number | undefined {
-  for (let start = Math.max(preferred, earliestStart(date, now)); start + MIN_DURATION <= CLOSE; start++) {
+  for (
+    let start = Math.max(preferred, earliestStart(date, now));
+    start + MIN_DURATION <= CLOSE;
+    start++
+  ) {
     const candidate = { date, start: timeString(start), end: timeString(start + MIN_DURATION) };
     if (!bookings.some((b) => overlaps(candidate, b))) return start;
   }

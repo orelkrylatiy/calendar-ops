@@ -9,7 +9,10 @@ const input: BookingInput = { date, start: '10:00', end: '11:00', title: 'Team' 
 function setup() {
   let index = 0;
   const store = memoryStore();
-  const server = createMockServer(store, { now: () => new Date(2030, 0, 15, 12), id: () => 'id-' + ++index });
+  const server = createMockServer(store, {
+    now: () => new Date(2030, 0, 15, 12),
+    id: () => 'id-' + ++index,
+  });
   return { store, server, api: createBookingApi(server.handle) };
 }
 const status = (n: number) => (e: unknown) => e instanceof ApiError && e.status === n;
@@ -32,9 +35,13 @@ test('GET, POST, PATCH and DELETE round trip; title optional', async () => {
 test('actual response statuses and partial PATCH', async () => {
   const { server } = setup();
   const url = 'http://localhost/api/bookings';
-  const post = await server.handle(new Request(url, { method: 'POST', body: JSON.stringify(input) }));
+  const post = await server.handle(
+    new Request(url, { method: 'POST', body: JSON.stringify(input) }),
+  );
   assert.equal(post.status, 201);
-  const patch = await server.handle(new Request(url + '/id-1', { method: 'PATCH', body: JSON.stringify({ title: 'Updated' }) }));
+  const patch = await server.handle(
+    new Request(url + '/id-1', { method: 'PATCH', body: JSON.stringify({ title: 'Updated' }) }),
+  );
   assert.equal(patch.status, 200);
   assert.equal((await patch.json()).start, input.start);
   const del = await server.handle(new Request(url + '/id-1', { method: 'DELETE' }));
@@ -51,8 +58,11 @@ test('server independently rejects invalid dates, bounds, duration, malformed JS
     { ...input, end: '09:30' },
     { ...input, date: '2030-01-14' },
     { ...input, date: '2030-01-15' },
-  ]) await assert.rejects(api.create(bad), status(400));
-  const malformed = await server.handle(new Request('http://localhost/api/bookings', { method: 'POST', body: '{' }));
+  ])
+    await assert.rejects(api.create(bad), status(400));
+  const malformed = await server.handle(
+    new Request('http://localhost/api/bookings', { method: 'POST', body: '{' }),
+  );
   assert.equal(malformed.status, 400);
   assert.deepEqual(await api.list(date), []);
 });
