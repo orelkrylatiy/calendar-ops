@@ -1,0 +1,7 @@
+[project]
+type = "static"
+delivery = "artifact"
+keep_releases = 10
+# Set the real public HTTPS URL before enabling healthcheck.
+shared_files = []
+shared_dirs = []

@@ -1,18 +1,4 @@
-/// <reference types="vitest" />
-import { defineConfig } from 'vite'
-import preact from '@preact/preset-vite'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
 
-// https://vitejs.dev/config/
-export default defineConfig({
-  plugins: [preact()],
-  test: {
-    environment: 'jsdom',
-    globals: true,
-    coverage: {
-      provider: 'istanbul',
-      extension: ['.ts', '.tsx'],
-      reporter: ['text', 'html', 'lcov', 'text-summary'],
-      exclude: ['website/**', 'development/**', 'libs/**', '**/__test__/**', 'cypress/**'],
-    },
-  },
-}) 
+export default defineConfig({ plugins: [react()] });

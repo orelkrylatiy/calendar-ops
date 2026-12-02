@@ -1,85 +1,73 @@
-# Calendar Ops
+# Meeting Room Booking — Calendar Ops
 
-Calendar Ops is a personal calendar service built on the Schedule-X calendar engine. Each account has its own private calendars and events. The product lives in `platform/`; the upstream calendar packages and documentation remain a separate part of this repository.
+Тестовое задание: одна переговорная, дневной календарь, React + TypeScript + Vite. Ветка самостоятельна: исходный Calendar Ops остаётся в main. Вдохновлено дневным видом Calendar Ops / Schedule-X, но компактная сетка реализована заново, чтобы не переносить библиотечный монорепозиторий, авторизацию, интеграции, SQLite, офлайн-синхронизацию и другие нерелевантные возможности. Сохранена исходная MIT-лицензия.
 
-## Product
+## Запуск
 
-- Multiple personal calendars with names, colours, and visibility filters.
-- Day, week, month, and list views.
-- Time-zone-aware timed and all-day events, descriptions, locations, and finite daily, weekly, or monthly repeats.
-- Search, event editing, moving, and resizing.
-- Read-only share links for selected calendars. Each link can show event details or only busy blocks, can expire, and can be revoked.
-- Installable mobile web app with a responsive interface.
-- Offline event creation, editing, and deletion using IndexedDB and a mutation outbox. Changes sync when the connection returns, with revision checks and conflict resolution.
-- Optional two-way Google Calendar sync. Choose calendars, map them to local calendars, and manually import or export changes.
-
-There are no tutor, student, lesson-management, payment, or school-administration workflows in the new product. Public registration is disabled by default and can be enabled with `CALENDAR_PUBLIC_REGISTRATION=1`. Public viewers use share links and cannot edit events.
-
-## Local development
-
-Requires Node.js 22.13+ and npm.
+Node.js 22.12+ и npm.
 
 ```bash
-npm ci
-npm --prefix platform run build
-export CALENDAR_ADMIN_USER=owner
-# Use a unique password of at least 12 characters.
-read -rs -p "Owner password: " CALENDAR_ADMIN_PASSWORD; echo
-export CALENDAR_ADMIN_PASSWORD
-npm --prefix platform start
+npm install
+npm run dev
 ```
 
-Open http://127.0.0.1:4173. The first run creates the owner and a default calendar. The default SQLite file is `platform/data/calendar.sqlite`. Bootstrap credentials are not used to overwrite an existing account.
-
-## Deployment
-
-Run the Node server behind an HTTPS reverse proxy with persistent storage for SQLite. Configure:
-
-- `CALENDAR_ADMIN_USER` and a long, unique `CALENDAR_ADMIN_PASSWORD` on first start.
-- `CALENDAR_ORIGIN` to the exact public origin, for example `https://calendar.example.com`.
-- `CALENDAR_SECURE_COOKIE=1`.
-- `CALENDAR_PUBLIC_REGISTRATION=1` to allow users to create isolated accounts. New passwords must contain at least 12 characters with secure cookies enabled.
-- `CALENDAR_DB` to the SQLite file path. Relative paths are resolved from `platform/`.
-- `HOST=0.0.0.0` when the app runs inside a container; the default bind address is loopback.
-- `PORT` to the port exposed by the hosting environment.
-
-### Google Calendar
-
-Google sync is optional. Enable the Google Calendar API in Google Cloud, create an OAuth Web client, and add this exact authorized redirect URI:
-
-```text
-https://calendar.example.com/api/google/callback
-```
-
-Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_TOKEN_ENCRYPTION_KEY`. Generate the encryption key with `openssl rand -hex 32`. The key must remain stable; changing it requires reconnecting Google. Google sync is initiated manually and covers events from 180 days in the past through 730 days in the future.
-
-## Data migration and privacy
-
-Back up the SQLite file before upgrading. On startup, existing non-cancelled lessons are copied once into an ordinary `Импортированные события` calendar for the owner. Tutor/student identities and payment metadata are not copied. Legacy tables are retained for rollback, and non-owner sessions are invalidated.
-
-Public share links are bearer credentials: anyone with a link can view the selected calendars until expiry or revocation. Keep them private. Busy-only links do not return event titles, descriptions, or locations.
-
-Offline snapshots are stored in browser IndexedDB and are not encrypted against other users of the same device or same-origin scripts. Avoid offline mode on shared devices. Clearing local browser data does not delete server records. Calendar and sharing settings require an internet connection; event changes can be queued offline.
-
-This is a single-process, single-instance deployment using SQLite. User accounts have separate calendars, events, and share links. Do not mount the same SQLite file into multiple app instances. Back up the database regularly.
-
-## Checks
+Открыть http://127.0.0.1:5173. Для проверки:
 
 ```bash
-npm --prefix platform run check
-npm --prefix platform run lint
-npm --prefix platform test
-npm --prefix platform run build
+npm run check
+npm run format
+npm run format:check
+npx playwright install chromium
+npm run test:e2e
+npm run preview
 ```
 
-Platform CI also runs desktop and mobile Cypress smoke tests. Library CI remains separate.
+Сборка: dist/. Это статическое приложение, Node на VPS не нужен.
 
-## Repository layout
+## Функциональность
 
-- `platform/server.mjs`: Node HTTP API, SQLite persistence, account authentication, public sharing, and Google Calendar integration.
-- `platform/src/`: responsive Preact/Vite application and IndexedDB offline store.
-- `platform/public/`: service worker, manifest, and app icons.
-- `packages/`: Schedule-X calendar engine, plugins, and themes.
-- `website/`: upstream documentation and demo.
+- Дата, переходы по дням, просмотр существующих броней и пустого дня.
+- Сетка 09:00–18:00 с прошедшими/занятыми участками и доступными интервалами.
+- CRUD, необязательное название, подтверждение удаления, сохранение черновика при сетевой ошибке и 409.
+- Общие чистые правила в domain/booking.ts; повторная проверка в mock-сервере перед записью. Клиентские проверки не являются источником истины.
+- Асинхронная загрузка, отмена устаревших GET при смене даты, retry, ошибки формы, блокировка повторной отправки.
+- Адаптивная верстка, нативные контролы, доступные подписи, keyboard focus, aria-live.
 
-The original Schedule-X project is copyright Tom Österlund (2023–present). See [LICENSE](LICENSE) and [upstream](https://github.com/schedule-x/schedule-x). This repository retains the upstream MIT license.
+## Mock API
+
+src/api/bookings.ts — fetch-compatible клиент; src/mocks/server.ts — независимый обработчик Request → Response. В main.tsx передаётся mock transport; для реального API достаточно передать обычный fetch в createBookingApi. Это не HTTP-сервер и не MSW: запросы перехватываются на уровне транспорта, поэтому не отображаются как сетевые запросы в DevTools. Возвращаются реальные объекты Response с HTTP-статусами.
+
+| Метод | URL | Успех |
+| --- | --- | --- |
+| GET | /api/bookings?date=YYYY-MM-DD | 200, Booking[] |
+| POST | /api/bookings | 201, Booking |
+| PATCH | /api/bookings/:id | 200, Booking |
+| DELETE | /api/bookings/:id | 204 |
+
+400 — некорректные данные, 404 — отсутствующая бронь, 409 — конфликт, 503 — имитация временного сбоя. PATCH поддерживает частичное обновление. Проверка и запись выполняются синхронно после чтения тела. LocalStorage имитирует хранилище, без настоящей многопользовательской атомарности между вкладками или браузерами.
+
+### Как воспроизвести 409
+
+1. Выберите завтрашнюю дату, откройте свободный интервал, введите название.
+2. Раскройте «Режим проверки API», нажмите «Конфликт 409».
+3. Нажмите «Создать бронь». Mock добавит конкурирующую бронь и вернёт 409.
+4. Убедитесь, что расписание обновилось, форма открыта, название/время сохранены. Выберите другой интервал и сохраните.
+
+Там же доступны одноразовые ошибки загрузки и сохранения. Для новой чистой сессии используйте приватное окно или удалите ключ meeting-room-booking:v1 из localStorage.
+
+## Принятые решения
+
+- Время локальное для браузера; в реальном сервисе нужен единый часовой пояс комнаты. Даты сравниваются как YYYY-MM-DD, время — как минуты.
+- Сетка получасовая, форма допускает любую минуту. 30 и 120 минут включительно. Касание границ разрешено.
+- Прошедшие записи доступны для просмотра и удаления; изменение допустимо только при новом интервале в будущем. Выходные не ограничены (в задании только часы).
+- Дополнительных зависимостей UI, БД и state manager нет. Mock хранит данные только в браузере.
+
+## Деплой на VPS
+
+Используется существующий Deploy Manager, отдельный slug meeting-room-booking, static artifact. См. deploy/README.md. Публичный домен не настроен в этой сессии; ссылка добавляется после успешной настройки VPS/DNS/HTTPS.
+
+## Проверка и время
+
+Тесты домена, mock API и сценарии Playwright входят в репозиторий. В этой среде недоступны npm registry и прямое клонирование; локальный npm build, lint и браузерный прогон не подтверждены. CI предназначен для проверки в GitHub Actions. Lockfile требует генерации npm install в среде с доступом к registry. Фактическое затраченное время не измерялось таймером; ориентир задания 4–6 часов, подтверждать выполнение этого лимита без замера нельзя. До сдачи необходимо убедиться в зелёном CI, визуально проверить демо и указать его URL.
+
+AI-переписка: AI_CHAT.md (краткая реконструкция существенных реплик; полный оригинальный экспорт чата необходимо приложить отдельно).
