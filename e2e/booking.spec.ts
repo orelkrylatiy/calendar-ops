@@ -107,3 +107,16 @@ test('small and desktop screens do not overflow; form and timeline render', asyn
   await page.setViewportSize({ width: 375, height: 812 });
   await page.screenshot({ path: info.outputPath('booking-mobile.png'), fullPage: true });
 });
+
+test('today disables elapsed time and starts at the first available minute', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2030, 0, 15, 12, 15));
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Календарь дня' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Слот 11:30 недоступен' })).toBeDisabled();
+  await newBooking(page);
+  await expect(page.getByLabel('Начало', { exact: true })).toHaveValue('12:15');
+  await expect(page.getByLabel('Окончание', { exact: true })).toHaveValue('12:45');
+  await page.getByLabel('Начало', { exact: true }).fill('12:00');
+  await page.getByRole('button', { name: 'Создать бронь' }).click();
+  await expect(page.getByText('Это время уже прошло.')).toBeVisible();
+});

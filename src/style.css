@@ -142,8 +142,8 @@ small {
 .date-bar {
   margin-bottom: 16px;
 }
-.date-title {
-  text-transform: capitalize;
+.date-title::first-letter {
+  text-transform: uppercase;
 }
 .date-controls {
   display: flex;
@@ -300,6 +300,9 @@ input[aria-invalid='true'] {
 }
 .slot:last-of-type {
   border-bottom: 0;
+}
+.slot:enabled {
+  background: #f5faf7;
 }
 .slot:enabled:hover {
   background: #e7efff;

@@ -20,25 +20,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install locked dependencies (bootstrap only when absent)
+      - name: Refresh lockfile for audited dependency update
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install
-            npm run format
-          fi
-      - name: Commit initial lockfile and formatted sources on this branch only
+          npm install --package-lock-only
+          npm ci
+          npm run format
+      - name: Commit updated lockfile and formatted sources on this branch only
         if: github.event_name == 'push' && github.ref == 'refs/heads/feature/meeting-room-booking'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if git ls-files --error-unmatch package-lock.json >/dev/null 2>&1; then
-            exit 0
-          fi
           git add -- package-lock.json src e2e README.md deploy package.json tsconfig.json eslint.config.js playwright.config.ts vite.config.ts index.html .prettierrc.json .github/workflows
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'chore: lock dependencies and format booking sources'
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'chore: lock audited dependencies and format sources'
           git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push origin HEAD:refs/heads/feature/meeting-room-booking
       - run: npm run format:check
       - run: npm run check
@@ -47,6 +42,8 @@ jobs:
       - name: Record full dependency audit
         if: always()
         run: npm audit --json > npm-audit.json || true
+      - name: Audit all dependencies
+        run: npm audit --audit-level=moderate
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v4
