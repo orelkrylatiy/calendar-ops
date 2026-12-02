@@ -37,12 +37,10 @@ npm run dev
 
 ## API
 
-| Метод  | Маршрут                        | Успех          |
-| ------ | ----------------------------- | -------------- |
-| GET    | /api/bookings?date=YYYY-MM-DD | 200, Booking[] |
-| POST   | /api/bookings                 | 201, Booking   |
-| PATCH  | /api/bookings/:id             | 200, Booking   |
-| DELETE | /api/bookings/:id             | 204            |
+- `GET /api/bookings?date=YYYY-MM-DD` — 200, Booking[].
+- `POST /api/bookings` — 201, Booking.
+- `PATCH /api/bookings/:id` — 200, Booking.
+- `DELETE /api/bookings/:id` — 204.
 
 Mock-сервер повторно проверяет бизнес-правила. Ошибки: 400, 404, 409 и 503. API-клиент принимает заменяемый транспорт Request → Response. Запросы mock-транспорта не отображаются в Network как реальные HTTP-запросы.
 
