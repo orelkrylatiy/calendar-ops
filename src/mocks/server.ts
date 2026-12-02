@@ -60,7 +60,9 @@ export function createMockServer(
     if (!((method === 'POST' && !recordId) || (recordId && ['PATCH', 'DELETE'].includes(method)))) {
       return error(405, 'Метод не поддерживается.');
     }
-    if (fault === 'save') { fault = undefined; return error(503, 'Не удалось сохранить изменения. Повторите попытку.'); }
+    const mutationFault = fault === 'save' || fault === 'conflict' ? fault : undefined;
+    if (mutationFault) fault = undefined;
+    if (mutationFault === 'save') return error(503, 'Не удалось сохранить изменения. Повторите попытку.');
     const raw = method === 'DELETE' ? null : await request.json().catch(() => null);
     request.signal.throwIfAborted();
     // Read, validate and write in one synchronous section after all awaits.
@@ -68,7 +70,7 @@ export function createMockServer(
     const existing = recordId ? all.find((b) => b.id === recordId) : undefined;
     if (recordId && !existing) return error(404, 'Бронирование уже удалено.');
     if (method === 'DELETE') {
-      if (fault === 'conflict') { fault = undefined; return error(409, 'Состояние изменилось на сервере. Проверьте обновлённый список.'); }
+      if (mutationFault === 'conflict') return error(409, 'Состояние изменилось на сервере. Проверьте обновлённый список.');
       store.write(all.filter((b) => b.id !== recordId));
       return new Response(null, { status: 204 });
     }
@@ -82,8 +84,7 @@ export function createMockServer(
     }
     if (fields.conflict) return json({ message: 'Это время уже занято. Выберите другой интервал.', fields }, 409);
 
-    if (fault === 'conflict') {
-      fault = undefined;
+    if (mutationFault === 'conflict') {
       // Model another user reserving a genuinely free 30-minute interval before this write.
       for (let start = Math.max(minutes(input.start), earliestStart(input.date, clock));
            start + 30 <= minutes(input.end); start++) {

@@ -11,7 +11,7 @@ concurrency:
 jobs:
   deploy:
     if: github.ref == 'refs/heads/feature/meeting-room-booking' && vars.BOOKING_DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: booking-demo
     env:
       DEPLOY_PROJECT: meeting-room-booking
@@ -20,7 +20,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install
+      - run: npm ci
+      - run: npm run format:check
       - run: npm run check
       - name: Configure SSH
         env:

@@ -9,15 +9,44 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install
+      - name: Install locked dependencies (bootstrap only when absent)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+            npm run format
+          fi
+      - name: Commit initial lockfile and formatted sources on this branch only
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/meeting-room-booking'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git ls-files --error-unmatch package-lock.json >/dev/null 2>&1; then
+            exit 0
+          fi
+          git add -- package-lock.json src e2e README.md deploy package.json tsconfig.json eslint.config.js playwright.config.ts vite.config.ts index.html .prettierrc.json .github/workflows
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'chore: lock dependencies and format booking sources'
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push origin HEAD:refs/heads/feature/meeting-room-booking
+      - run: npm run format:check
       - run: npm run check
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+      - name: Record full dependency audit
+        if: always()
+        run: npm audit --json > npm-audit.json || true
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v4
@@ -29,4 +58,5 @@ jobs:
             test-results/
             dist/
             package-lock.json
+            npm-audit.json
           if-no-files-found: warn

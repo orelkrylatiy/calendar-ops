@@ -48,7 +48,7 @@ test('validation errors prevent invalid submission; past dates are read-only for
   await expect(page.getByRole('button', { name: 'Новая бронь' })).toBeDisabled();
 });
 
-test('409 refreshes bookings and retains user input; user can recover', async ({ page }) => {
+test('409 refreshes bookings and retains user input; user can recover', async ({ page }, info) => {
   await open(page);
   await newBooking(page);
   await page.getByLabel('Название').fill('Сохранить черновик');
@@ -62,6 +62,7 @@ test('409 refreshes bookings and retains user input; user can recover', async ({
   await expect(page.getByLabel('Название')).toHaveValue('Сохранить черновик');
   await expect(page.getByLabel('Начало', { exact: true })).toHaveValue('10:00');
   await expect(page.getByLabel('Окончание', { exact: true })).toHaveValue('11:00');
+  await page.screenshot({ path: info.outputPath('booking-conflict.png'), fullPage: true });
   await page.getByLabel('Начало', { exact: true }).fill('10:30');
   await page.getByRole('button', { name: 'Создать бронь' }).click();
   await expect(page.getByText('Бронирование создано.')).toBeVisible();

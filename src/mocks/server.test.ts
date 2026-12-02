@@ -107,3 +107,12 @@ test('aborted GET cannot deliver a stale response', async () => {
   c.abort();
   await assert.rejects(api.list(date, c.signal), { name: 'AbortError' });
 });
+
+test('a simulated conflict is consumed even if the request has an ordinary conflict', async () => {
+  const { api, server } = setup();
+  await api.create(input);
+  server.arm('conflict');
+  await assert.rejects(api.create(input), status(409));
+  await api.create({ ...input, start: '11:00', end: '11:30' });
+  assert.equal((await api.list(date)).length, 2);
+});
