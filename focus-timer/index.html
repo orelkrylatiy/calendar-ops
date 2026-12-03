@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111110">
+<title>25:00 · Focus — Calendar Ops</title>
+<style>
+:root{color-scheme:dark;--bg:#111110;--fg:#f4f3ef;--accent:#ff674d;--line:#30302e;--muted:#a19f99;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#0b0b0b;color:var(--fg);font-family:var(--mono)}
+main{position:relative;isolation:isolate;overflow:hidden;min-height:calc(100vh - 32px);min-height:calc(100svh - 32px);margin:16px;border:1px solid var(--line);background:var(--bg);display:flex;align-items:center;padding:clamp(28px,6.3vw,104px)}
+.content{position:relative;z-index:1;width:100%;max-width:1060px}
+.ring{position:absolute;z-index:-1;pointer-events:none;width:clamp(450px,70vw,1120px);aspect-ratio:1;right:clamp(-460px,-23vw,-100px);top:clamp(-440px,-29vw,-160px);border:clamp(32px,5.7vw,92px) solid #242521;border-radius:50%;opacity:.85}
+.ring::after{content:"";position:absolute;inset:0;border:clamp(32px,5.7vw,92px) solid #3b2a23;border-radius:50%}
+.eyebrow{font-size:clamp(10px,1.35vw,19px);letter-spacing:.13em;color:var(--muted);text-transform:uppercase;margin:0 0 clamp(34px,4.1vw,64px)}
+h1{font-size:clamp(33px,5.9vw,92px);font-weight:400;line-height:1.16;letter-spacing:-.08em;margin:0}
+h1 span{display:block;color:var(--accent)}
+.clock{display:flex;align-items:baseline;font-variant-numeric:tabular-nums slashed-zero;letter-spacing:-.095em;font-size:clamp(88px,13.3vw,216px);line-height:1;margin:clamp(42px,5.4vw,82px) 0 clamp(34px,5vw,76px);white-space:nowrap}
+.clock .colon{color:var(--accent);padding:0 .065em}
+.controls{display:flex;align-items:stretch;gap:14px;flex-wrap:wrap}
+button,select{min-height:64px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--fg);padding:0 22px;font:inherit;font-size:15px;cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:12px;font-family:system-ui,sans-serif;font-weight:650;font-size:17px}
+.primary{min-width:150px;background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.secondary{min-width:260px}
+select{min-width:160px;padding-right:32px}
+button:disabled,select:disabled{opacity:.42;cursor:not-allowed}
+button:not(:disabled):hover,select:not(:disabled):hover{border-color:var(--accent)}
+button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.icon{font-size:24px;line-height:1}
+.status{color:var(--muted);font-size:12px;line-height:1.6;margin:22px 0 0;min-height:2em}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(max-width:600px){main{margin:8px;min-height:calc(100svh - 16px);padding:28px 20px}.ring{right:-320px;top:-210px;opacity:.5}.clock{font-size:clamp(65px,18vw,112px)}.controls{gap:10px}.primary,select{flex:1;min-width:0}.secondary{order:3;width:100%;min-width:0}button,select{min-height:54px;padding:0 13px}.eyebrow{max-width:280px}.status{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<div class="ring" aria-hidden="true"></div>
+<section class="content" aria-label="Таймер концентрации">
+<p class="eyebrow">&gt; пространство для сосредоточенной работы</p>
+<h1>Меньше шума.<span>Больше сути.</span></h1>
+<div class="clock" role="timer" aria-label="25 минут 0 секунд"><span id="minutes">25</span><span class="colon">:</span><span id="seconds">00</span></div>
+<div class="controls">
+<button class="primary" id="toggle" type="button"><span class="icon" aria-hidden="true" id="icon">▷</span><span id="toggleLabel">Начать</span></button>
+<button class="secondary" id="finish" type="button" disabled><span class="icon" aria-hidden="true">↶</span>Завершить и сохранить</button>
+<label class="sr-only" for="duration">Длительность сессии</label>
+<select id="duration"><option value="5">5 min</option><option value="15">15 min</option><option value="25" selected>25 min</option><option value="45">45 min</option><option value="60">60 min · Кайдзен</option><option value="90">90 min</option></select>
+</div>
+<p class="status" id="status" role="status" aria-live="polite"></p>
+</section>
+</main>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const clock = document.querySelector('.clock');
+const storageKey = 'calendar-ops.focus-timer.v1';
+const options = [5,15,25,45,60,90];
+let storageAvailable = true;
+let data;
+try { data = JSON.parse(localStorage.getItem(storageKey) || 'null'); } catch { data = null; storageAvailable = false; }
+let duration = options.includes(data?.duration) ? data.duration : 25;
+let sessions = Array.isArray(data?.sessions) ? data.sessions.slice(0,200) : [];
+const fresh = () => ({mode:'idle', remaining:duration*60000, deadline:null, startedAt:null});
+let s = fresh();
+const saved = data?.state;
+if(saved && ['running','paused','done'].includes(saved.mode) && Number.isFinite(saved.remaining) && saved.remaining >= 0 && saved.remaining <= duration*60000 && Number.isFinite(saved.startedAt) && (saved.mode !== 'running' || Number.isFinite(saved.deadline))) {
+  s = saved;
+}
+$('duration').value = String(duration);
+let audio;
+function persist() {
+  try { localStorage.setItem(storageKey,JSON.stringify({duration,sessions,state:s})); } catch { storageAvailable = false; }
+}
+function remaining(now=Date.now()) { return s.mode === 'running' ? Math.max(0,Math.min(duration*60000,s.deadline-now)) : s.remaining; }
+function format(ms) {const seconds=Math.ceil(ms/1000);return [String(Math.floor(seconds/60)).padStart(2,'0'),String(seconds%60).padStart(2,'0')];}
+function render() {
+  const ms=remaining();
+  const [m,sec]=format(ms);
+  $('minutes').textContent=m;$('seconds').textContent=sec;
+  clock.setAttribute('aria-label',m+' мин '+sec+' сек');
+  document.title=m+':'+sec+' · Focus — Calendar Ops';
+  $('toggleLabel').textContent=s.mode==='running'?'Пауза':s.mode==='paused'?'Продолжить':'Начать';
+  $('icon').textContent=s.mode==='running'?'Ⅱ':'▷';
+  $('finish').disabled=!['running','paused'].includes(s.mode);
+  $('duration').disabled=['running','paused'].includes(s.mode);
+}
+function report(message) {
+  $('status').textContent=message+(storageAvailable?'':' · Хранилище недоступно: данные только до закрытия страницы.');
+}
+function lastMessage() {
+  if(s.mode==='running') return 'Сессия идёт.';
+  if(s.mode==='paused') return 'Пауза.';
+  if(s.mode==='done') return 'Сессия завершена.';
+  return sessions.length ? 'Последняя сессия: '+format(sessions[0].elapsedMs).join(':') : '';
+}
+function unlockSound() {
+  try { const Audio=window.AudioContext||window.webkitAudioContext;if(!Audio)return;audio ||= new Audio();audio.resume().catch(()=>{}); } catch {}
+}
+function chime() {
+  if(!audio||audio.state!=='running')return;
+  try { [660,880].forEach((freq,i)=>{const osc=audio.createOscillator(),gain=audio.createGain(),t=audio.currentTime+i*.24;osc.frequency.value=freq;gain.gain.setValueAtTime(.0001,t);gain.gain.exponentialRampToValueAtTime(.11,t+.035);gain.gain.exponentialRampToValueAtTime(.0001,t+.22);osc.connect(gain);gain.connect(audio.destination);osc.start(t);osc.stop(t+.23);}); } catch {}
+}
+function saveSession(completed) {
+  if(!['running','paused'].includes(s.mode)) return;
+  const now=Date.now(),left=remaining(now),elapsed=duration*60000-left;
+  const endedAt=completed&&s.deadline ? Math.min(now,s.deadline):now;
+  if(elapsed>0) sessions.unshift({startedAt:new Date(s.startedAt).toISOString(),endedAt:new Date(endedAt).toISOString(),plannedMinutes:duration,elapsedMs:elapsed,completed});
+  sessions=sessions.slice(0,200);
+  s=completed?{mode:'done',remaining:0,deadline:null,startedAt:s.startedAt}:fresh();
+  persist();render();
+  report(elapsed>0?(completed?'Время вышло. ':'')+'Сессия сохранена: '+format(elapsed).join(':'):'Сессия завершена.');
+  if(completed)chime();
+}
+function tick() {
+  if(s.mode==='running'&&remaining()<=0)saveSession(true);
+  else render();
+}
+$('toggle').addEventListener('click',()=>{
+  unlockSound();
+  if(s.mode==='running') {
+    const left=remaining();
+    if(left<=0){saveSession(true);return;}
+    s={...s,mode:'paused',remaining:left,deadline:null};
+  } else {
+    if(s.mode!=='paused')s=fresh();
+    s={...s,mode:'running',deadline:Date.now()+s.remaining,startedAt:s.startedAt??Date.now()};
+  }
+  persist();render();report(lastMessage());
+});
+$('finish').addEventListener('click',()=>saveSession(s.mode==='running'&&remaining()<=0));
+$('duration').addEventListener('change',()=>{
+  const next=Number($('duration').value);
+  if(!options.includes(next)||['running','paused'].includes(s.mode))return;
+  duration=next;s=fresh();persist();render();report(lastMessage());
+});
+document.addEventListener('visibilitychange',tick);
+window.addEventListener('pageshow',tick);
+setInterval(tick,200);
+report(lastMessage());tick();
+})();
+</script>
+</body>
+</html>
